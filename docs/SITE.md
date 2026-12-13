@@ -13,13 +13,16 @@ Measured from the free Wix site on 2026-10-31 with Playwright, page by page.
   vertical offsets and stretch horizontally with the viewport: a still at
   `x=205.8, w=205.8` at 983 is at `x=40, w=320` at 1440 while its height stays
   400. So every block was captured at 983 and again at 1440, and the build
-  interpolates linearly between the two: `left: calc(a + b·100cqw)` from 983px up
+  interpolates linearly between the two: `left: calc(a + b·100cqw)` from 1000px up
   (the canvas is never narrower than the design there).
-- **Between the phone layout and the design width (750–982.9px) the same 983px
-  page is drawn at the window's scale**: every captured length — position, box,
-  type size, rule, header row, footer band — is its share of 983 in `cqw`, so the
+- **Between the phone layout and the desktop one (750–999.9px) the same 983px page
+  is drawn at the window's scale**: every captured length — position, box, type
+  size, rule, header row, footer band — is its share of 983 in `cqw`, so the
   composition, its crops and its line breaks hold and nothing runs off the right
-  edge. The phone layout takes over below 750.
+  edge. The phone layout takes over below 750. The band turns over at 1000 rather
+  than at the 983 design width because a media query counts the window's scrollbar
+  and the canvas does not, so turning over at 983 would let a classic 15–17px
+  scrollbar take the design's right edge.
 - **Phones get a different layout**, a 320px canvas that the browser scales to the
   device width: a header with a hamburger instead of the nav row, blocks stacked
   instead of side by side, and its own type sizes. The build reproduces it as a

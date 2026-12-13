@@ -499,10 +499,12 @@ const browser = await chromium.launch();
       overflow: document.body.style.overflow,
       expanded: document.querySelector('.burger').getAttribute('aria-expanded'),
       scrollY: window.scrollY,
-      focusOnScreen: !!el && el.getBoundingClientRect().width > 0,
+      // The keyboard has to land on a control the desktop layout still draws — the
+      // header's own links — not on `body`, which every width test would pass.
+      focusInHeader: !!el && !!el.closest('.site-header') && el.getBoundingClientRect().width > 0,
     };
   });
-  check('the open menu releases the page when the window grows past 750', grown.hidden && grown.overflow === '' && grown.expanded === 'false' && grown.scrollY > 0 && grown.focusOnScreen, JSON.stringify(grown));
+  check('the open menu releases the page when the window grows past 750', grown.hidden && grown.overflow === '' && grown.expanded === 'false' && grown.scrollY > 0 && grown.focusInHeader, JSON.stringify(grown));
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(250);
   const shrunk = await page.evaluate(() => ({
