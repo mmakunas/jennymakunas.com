@@ -662,9 +662,9 @@ export function composePage(slug) {
   // The phone capture puts the tile grid a fixed gap below the prompt, but the
   // prompt's real line count can run past its captured box, and the grid is not
   // in the flow. Everything from the grid down moves by that overflow so the
-  // first picture never covers the words above it; `mobileGridTop` is the grid's
-  // captured top in page coordinates.
-  const mobileGridTop = tiles.length ? Math.min(...tiles.map((t) => t.mobileTop + mob.headerH)) : Infinity;
+  // first picture never covers the words above it. Split and the tile shift have
+  // both taken the phone header off already, so these are canvas coordinates.
+  const mobileGridTop = tiles.length ? Math.min(...tiles.map((t) => t.mobileTop)) : Infinity;
   let mobilePush = 0;
   entries.forEach(({ m }, i) => {
     if (!m || m.rect.y + m.rect.h > mobileGridTop + 1) return;
@@ -675,6 +675,15 @@ export function composePage(slug) {
     t.mobileCss = withTop(t.mobileCss, `top:${mq(t.mobileTop + mobilePush)}`);
     t.mobileBottom += mobilePush;
   }
+
+  // The canvas is as tall as the phone layout actually draws, pushed blocks and
+  // pictures included.
+  let mobileBottom = mob.height;
+  entries.forEach(({ m }, i) => {
+    if (!m) return;
+    mobileBottom = Math.max(mobileBottom, mobFlow.tops[i].bottom + (m.rect.y >= mobileGridTop ? mobilePush : 0));
+  });
+  for (const t of tiles) mobileBottom = Math.max(mobileBottom, t.mobileBottom);
 
   const blocks = entries.map(({ b, m, cls }, i) => ({
     ...b,
@@ -738,9 +747,7 @@ export function composePage(slug) {
     height: desk.height,
     heightCss: scale(hg.c, hg.m),
     tabletHeightCss: tq(growRef),
-    // The flowed phone blocks and the grid are measured from the page top; the
-    // canvas starts below the phone header.
-    mobileHeightCss: mq(Math.max(mob.height, mobFlow.bottom - mob.headerH, tileBottom('mobileBottom'))),
+    mobileHeightCss: mq(mobileBottom),
     mobileHeight: mob.height,
     headerHeight: desk.headerH,
     mobileHeaderHeight: mob.headerH,

@@ -438,6 +438,10 @@ const browser = await chromium.launch();
             }
           }
         }
+        // Nothing may sit past the canvas's own bottom: the canvas hides what
+        // overflows it, so a block the flow pushed below the height would vanish.
+        const contentBottom = Math.max(0, ...[...canvas.querySelectorAll('.blk')]
+          .map((el) => el.getBoundingClientRect().bottom - cv.top));
         const prompt = [...canvas.querySelectorAll('.blk.text')].find((el) => /Scroll down to see recent work/i.test(el.textContent || ''));
         const tile = canvas.querySelector('a.blk');
         const gap = prompt && tile ? +(tile.getBoundingClientRect().top - prompt.getBoundingClientRect().bottom).toFixed(1) : null;
@@ -451,11 +455,14 @@ const browser = await chromium.launch();
           gap,
           navContact: nr ? { right: +nr.right.toFixed(1), w: nr.width, bottom: +nr.bottom.toFixed(1) } : null,
           tiles: canvas.querySelectorAll('a.blk').length,
+          canvasH: +cv.height.toFixed(1),
+          contentBottom: +contentBottom.toFixed(1),
         };
       });
       checked += 1;
       if (m.scrollW > m.clientW + 1) problems.push(`w=${w} ${slug || '/'}: ${m.scrollW} wide in a ${m.clientW} window`);
       if (m.clipped.length) problems.push(`w=${w} ${slug || '/'}: text cropped — ${[...new Set(m.clipped)].slice(0, 2).join(', ')}`);
+      if (m.contentBottom > m.canvasH + 1) problems.push(`w=${w} ${slug || '/'}: content ends ${m.contentBottom}px down a ${m.canvasH}px canvas`);
       if (w >= 750 && (!m.navContact || m.navContact.right > m.clientW + 0.5 || m.navContact.w === 0)) {
         problems.push(`w=${w} ${slug || '/'}: Contact outside the window ${JSON.stringify(m.navContact)}`);
       }
