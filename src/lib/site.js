@@ -127,6 +127,28 @@ const layoutCss = (block, mode) => {
 // Replaces the top of a block's declarations with a computed one.
 const withTop = (css, top) => String(css).replace(/(^|;)top:[^;]*/, `$1${top}`);
 
+// The tablet band's type size. It is the capture's own, scaled with the canvas —
+// except for a box the capture draws past the page edge (Wix lets a heading run
+// into the margin), where the band fits the words to the room the canvas leaves
+// at the same line count, so no last letter is cut.
+const tabletSize = (block) => {
+  const r = block.rect;
+  const s = block.style || {};
+  const size = block.fit || s.size;
+  if (!size || block.kind !== 'text' || !block.html) return size;
+  const room = REF - r.x;
+  if (r.w <= room || room <= 0) return size;
+  const line = s.lineHeight || s.size * 1.2;
+  return fitSize(block.html, {
+    width: room,
+    family: family(s.font),
+    size,
+    weight: s.weight || 400,
+    spacing: s.spacing,
+    lines: Math.max(1, Math.round(r.h / line)),
+  });
+};
+
 // The tablet band: the block's 983 rect as a share of the canvas, with its type
 // scaled by the same share so the capture's line breaks hold at any width in it.
 const tabletLayoutCss = (block, top) => {
@@ -134,8 +156,11 @@ const tabletLayoutCss = (block, top) => {
   const s = block.style || {};
   const out = [`left:${tq(r.x)}`, `width:${tq(r.w)}`, `top:${tq(top)}`];
   if (block.kind !== 'text') out.push(`height:${tq(r.h)}`);
-  if (s.size) out.push(`font-size:${tq(block.fit || s.size)}`);
-  if (s.lineHeight) out.push(`line-height:${tq(s.lineHeight * ((block.fit || s.size) / s.size))}`);
+  if (s.size) {
+    const size = tabletSize(block);
+    out.push(`font-size:${tq(size)}`);
+    if (s.lineHeight) out.push(`line-height:${tq(s.lineHeight * (size / s.size))}`);
+  }
   if (s.align) out.push(`text-align:${s.align}`);
   if (s.spacing) out.push(`letter-spacing:${tq(s.spacing)}`);
   return out.join(';');

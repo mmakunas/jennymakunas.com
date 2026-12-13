@@ -19,10 +19,12 @@ Measured from the free Wix site on 2026-10-31 with Playwright, page by page.
   is drawn at the window's scale**: every captured length — position, box, type
   size, rule, header row, footer band — is its share of 983 in `cqw`, so the
   composition, its crops and its line breaks hold and nothing runs off the right
-  edge. The phone layout takes over below 750. The band turns over at 1000 rather
-  than at the 983 design width because a media query counts the window's scrollbar
-  and the canvas does not, so turning over at 983 would let a classic 15–17px
-  scrollbar take the design's right edge.
+  edge. A box the capture draws past the page edge — Wix lets a campaign heading
+  run into the margin — keeps its line count but is fitted to the room the canvas
+  leaves, so no last letter is cut. The phone layout takes over below 750. The band
+  turns over at 1000 rather than at the 983 design width because a media query
+  counts the window's scrollbar and the canvas does not, so turning over at 983
+  would let a classic 15–17px scrollbar take the design's right edge.
 - **Phones get a different layout**, a 320px canvas that the browser scales to the
   device width: a header with a hamburger instead of the nav row, blocks stacked
   instead of side by side, and its own type sizes. The build reproduces it as a

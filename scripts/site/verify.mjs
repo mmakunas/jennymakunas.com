@@ -260,7 +260,35 @@ const browser = await chromium.launch();
     }
     await ctx.close();
   }
-  check('every picture uses the crop its width is owed, at 1× and 2×', checked > 0 && wrong.length === 0, `${checked} checked, ${wrong.slice(0, 3).join(' ')}`);
+  // The matrix above samples four routes; every page's own pictures are held to
+  // the same rule on each side of the phone breakpoint.
+  for (const w of [390, 750]) {
+    const ctx = await browser.newContext({ viewport: { width: w, height: 900 }, deviceScaleFactor: 1 });
+    const page = await ctx.newPage();
+    for (const p of pages) {
+      await page.goto(`${local}${p.path.replace(/^\//, '')}`, { waitUntil: 'load' });
+      await page.evaluate(async () => {
+        for (let y = 0; y < document.documentElement.scrollHeight; y += window.innerHeight * 0.8) {
+          window.scrollTo(0, y);
+          await new Promise((r) => setTimeout(r, 40));
+        }
+      });
+      await page.waitForTimeout(80);
+      const pics = await page.evaluate(() => [...document.querySelectorAll('.canvas picture')].map((pic) => {
+        const img = pic.querySelector('img');
+        return { used: img ? img.currentSrc.split('/').pop() : null, src: img ? img.getAttribute('src').split('/').pop() : null };
+      }));
+      for (const pic of pics) {
+        const row = pic.src && rows.get(pic.src);
+        if (!row) continue;
+        checked += 1;
+        const wanted = expectedFor(row, w);
+        if (pic.used !== wanted) wrong.push(`all pages ${w} ${p.path}: ${pic.src} rendered ${pic.used}, wanted ${wanted}`);
+      }
+    }
+    await ctx.close();
+  }
+  check('every picture uses the crop its width is owed, at 1× and 2×, on every page', checked > 0 && wrong.length === 0, `${checked} checked, ${wrong.slice(0, 3).join(' ')}`);
 }
 
 // 8. Picture boxes sit where the layout says at 1440 — the geometry interpolates from
@@ -496,17 +524,30 @@ const browser = await chromium.launch();
       const m = await page.evaluate(() => {
         const de = document.documentElement;
         const canvas = document.querySelector('.canvas');
+        const cv = canvas.getBoundingClientRect();
+        const range = document.createRange();
+        const clipped = [];
+        for (const el of canvas.querySelectorAll('.blk.text')) {
+          if (el.getBoundingClientRect().width === 0) continue;
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            if (!node.textContent.trim()) continue;
+            range.selectNodeContents(node);
+            for (const r of range.getClientRects()) if (r.right > cv.right + 0.5 || r.left < cv.left - 0.5) clipped.push(node.textContent.trim().slice(0, 24));
+          }
+        }
         const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, right: r.right, bottom: r.bottom }; };
         const texts = [...canvas.querySelectorAll('.blk.text')].filter((el) => el.getBoundingClientRect().width > 0).map(box);
         const media = [...canvas.querySelectorAll('.blk.image, .blk.video, a.blk')].filter((el) => el.getBoundingClientRect().width > 0).map(box);
         const hit = (a, b) => a.x < b.right - 1.5 && b.x < a.right - 1.5 && a.y < b.bottom - 1.5 && b.y < a.bottom - 1.5;
         let overlaps = 0;
         for (const t of texts) for (const i of media) if (hit(t, i)) overlaps += 1;
-        return { clientW: de.clientWidth, scrollW: de.scrollWidth, overlaps };
+        return { clientW: de.clientWidth, scrollW: de.scrollWidth, overlaps, clipped };
       });
       checked += 1;
       if (m.scrollW > m.clientW + 1) problems.push(`w=${w} ${p.path}: ${m.scrollW} wide in a ${m.clientW} window`);
       if (m.overlaps) problems.push(`w=${w} ${p.path}: ${m.overlaps} block(s) of words on a picture`);
+      if (m.clipped.length) problems.push(`w=${w} ${p.path}: a line is cut — ${[...new Set(m.clipped)].slice(0, 2).join(', ')}`);
     }
     await ctx.close();
   }
