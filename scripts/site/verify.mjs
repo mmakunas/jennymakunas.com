@@ -344,17 +344,19 @@ const browser = await chromium.launch();
     if (head.twitter['twitter:card'] !== 'summary_large_image') problems.push(`${where}: twitter:card ${head.twitter['twitter:card']}`);
     const description = head.description[0] || '';
     // A description is an excerpt of the page's own words, never new copy: with
-    // its cut mark off it has to be found in the page as rendered. A page whose
-    // copy carries no sentence (Contact is a card of labels and numbers) carries
-    // the Work page's line instead, and that is checked after the loop.
+    // its cut mark off it has to be found in the page as rendered. The one page
+    // whose copy carries no sentence (Contact is a card of labels and numbers)
+    // carries the Work page's line instead, checked against it after the loop.
     const excerpt = description.replace(/…$/, '');
     if (!description) problems.push(`${where}: no description`);
     else if (description.length > 170) problems.push(`${where}: description is ${description.length} characters`);
-    else if (!head.text.includes(excerpt) && p.path !== '/') borrowed.push({ where, description });
+    else if (!head.text.includes(excerpt)) borrowed.push({ where, description, home: p.path === '/' });
     if (p.path === '/') siteLine = description;
   }
   for (const b of borrowed) {
-    if (b.description !== siteLine) problems.push(`${b.where}: description is not a quote of the page: "${b.description.slice(0, 40)}…"`);
+    // Only the borrowed case may leave the page's own words; the Work page,
+    // which is where the site line comes from, has to quote its own body too.
+    if (b.home || (!siteLine || b.description !== siteLine)) problems.push(`${b.where}: description is not a quote of the page: "${b.description.slice(0, 40)}…"`);
   }
   check('every route declares one canonical and one share address', problems.length === 0, problems.slice(0, 3).join('; '));
   check('the 15 share addresses are distinct', new Set(canonicals).size === pages.length, `${new Set(canonicals).size}`);

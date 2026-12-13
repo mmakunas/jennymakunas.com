@@ -104,13 +104,14 @@ plus one `description`. Wix published no description on any page, so each is
 quoted from that page's own copy (`src/lib/meta.js`): the first paragraph long
 enough to read as a sentence, a heading on the Work page, and the Work page's
 pitch on the one page whose copy holds no sentence (Contact is a card of labels
-and numbers). An excerpt longer than 160 characters is cut at a sentence end. No
+and numbers). An excerpt longer than 160 characters is cut at a sentence end when
+one falls inside the limit, and otherwise after the last whole word it fits. No
 description introduces a word the site does not already say.
 
 `/sitemap.xml` is written at build time (`src/pages/sitemap.xml.ts`) from the
-same route list the pages are built from, `src/layout/pages.json`, so each build
-lists itself: the `SITE` origin plus the `BASE` path. `/robots.txt` is not
-generated.
+same content tree the pages are generated from, so a page that exists is a page
+the sitemap lists. Each build lists itself: the `SITE` origin plus the `BASE`
+path. `/robots.txt` is not generated.
 
 ## Checks
 
