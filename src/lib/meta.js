@@ -13,8 +13,9 @@ const clip = (text) => {
   const t = text.replace(/\s+/g, ' ').trim();
   if (t.length <= MAX) return t;
   const part = t.slice(0, MAX);
-  const stop = Math.max(part.lastIndexOf('. '), part.lastIndexOf('? '), part.lastIndexOf('! '));
-  if (stop >= MIN) return part.slice(0, stop + 1);
+  let stop = -1;
+  for (const m of part.matchAll(/[.?!][”’"')]*(?=\s|$)/g)) stop = m.index + m[0].length;
+  if (stop >= MIN) return part.slice(0, stop);
   return `${part.slice(0, part.lastIndexOf(' '))}…`;
 };
 
@@ -27,11 +28,18 @@ let siteLine = null;
 // The Work page's pitch: the site's own line, used by a page whose copy has no
 // sentence to excerpt (Contact is a card of labels and numbers).
 export const siteDescription = () => {
-  siteLine ??= clip(firstLong(allPages().find((p) => p.path === '/')).text);
+  if (siteLine === null) {
+    const home = allPages().find((p) => p.path === '/');
+    const block = home && firstLong(home);
+    siteLine = block ? clip(block.text) : '';
+  }
   return siteLine;
 };
 
 export const descriptionOf = (page) => {
   const block = firstLong(page);
-  return block ? clip(block.text) : siteDescription();
+  if (block) return clip(block.text);
+  // A page with neither a sentence of its own nor a Work line to borrow falls
+  // back to its own title, which is the one line every page is sure to have.
+  return siteDescription() || String(page.title || '');
 };

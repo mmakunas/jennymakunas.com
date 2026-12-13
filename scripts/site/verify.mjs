@@ -350,20 +350,25 @@ const browser = await chromium.launch();
     const excerpt = description.replace(/…$/, '');
     if (!description) problems.push(`${where}: no description`);
     else if (description.length > 170) problems.push(`${where}: description is ${description.length} characters`);
-    else if (!head.text.includes(excerpt)) borrowed.push({ where, description, home: p.path === '/' });
+    else if (!head.text.includes(excerpt)) borrowed.push({ where, description, path: p.path });
     if (p.path === '/') siteLine = description;
   }
   for (const b of borrowed) {
-    // Only the borrowed case may leave the page's own words; the Work page,
-    // which is where the site line comes from, has to quote its own body too.
-    if (b.home || (!siteLine || b.description !== siteLine)) problems.push(`${b.where}: description is not a quote of the page: "${b.description.slice(0, 40)}…"`);
+    // Only Contact may leave the page's own words; every other page, the Work
+    // page included, has to quote its own body, so a page that quietly loses its
+    // copy cannot publish the Work line in its place.
+    const borrows = b.path === '/contact-8' && siteLine && b.description === siteLine;
+    if (!borrows) problems.push(`${b.where}: description is not a quote of the page: "${b.description.slice(0, 40)}…"`);
   }
   check('every route declares one canonical and one share address', problems.length === 0, problems.slice(0, 3).join('; '));
   check('the 15 share addresses are distinct', new Set(canonicals).size === pages.length, `${new Set(canonicals).size}`);
 
   const res = await fetch(`${local}sitemap.xml`);
   const xml = res.status === 200 ? await res.text() : '';
-  const locs = [...xml.matchAll(/<loc>([^<]*)<\/loc>/g)].map((m) => m[1]);
+  // The location text is XML-escaped; a route that needs it still has to match
+  // the address the page publishes.
+  const unescape = (s) => s.replace(/&(amp|lt|gt|quot|apos);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[e]));
+  const locs = [...xml.matchAll(/<loc>([^<]*)<\/loc>/g)].map((m) => unescape(m[1]));
   check('the sitemap answers as XML', res.status === 200 && /xml/.test(res.headers.get('content-type') || ''), `${res.status} ${res.headers.get('content-type')}`);
   check('the sitemap lists the 15 routes at this build’s addresses', locs.length === pages.length && pages.every((p) => locs.includes(published(p.path))), `${locs.length} locs`);
   check('the sitemap carries no unescaped XML', !/&(?!(amp|lt|gt|quot|apos);|#)/.test(xml), xml.slice(0, 80));
