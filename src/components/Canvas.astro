@@ -8,7 +8,7 @@ import Picture from './Picture.astro';
 import { url } from '../lib/url.js';
 
 const { composed } = Astro.props;
-const style = `--h-d:${composed.heightCss || `${composed.height}px`};--h-m:${composed.mobileHeightCss}`;
+const style = `--h-d:${composed.heightCss || `${composed.height}px`};--h-t:${composed.tabletHeightCss};--h-m:${composed.mobileHeightCss}`;
 ---
 <div class="canvas" style={style}>
   {composed.blocks.map((b) => <Block block={b} />)}

@@ -176,6 +176,23 @@ img {
     display: none !important;
   }
 }
+/* Between the phone layout and the design width the same 983px page is drawn at
+   the viewport's scale, so its chrome keeps the capture's proportions: the 88px
+   header, the 25px row and the 40px logo as shares of 983. */
+@media (min-width: 750px) and (max-width: 999.9px) {
+  .site-header,
+  .site-header .nav {
+    height: 8.9512cqw;
+  }
+  .site-header .nav-item {
+    font-size: 2.5432cqw;
+    line-height: 2.5432cqw;
+  }
+  .site-header .logo {
+    height: 4.0692cqw;
+    font-size: 2.5432cqw;
+  }
+}
 @media (max-width: 749.9px) {
   .site-header {
     height: 22.1875cqw;
@@ -280,13 +297,23 @@ img {
   container-type: inline-size;
   overflow: hidden;
 }
-@media (min-width: 750px) {
+/* At and above the design width the canvas never counts for less than the width
+   the layout was captured at; below it the tablet band draws the same canvas at
+   the window's scale, so the page is never wider than the window. The band turns
+   over at 1000 rather than at 983 so that a classic scrollbar — which a media
+   query counts and the canvas does not — cannot eat the design's right edge. */
+@media (min-width: 1000px) {
   .canvas {
     min-width: 983px;
   }
 }
 .canvas {
   height: var(--h-d);
+}
+@media (min-width: 750px) and (max-width: 999.9px) {
+  .canvas {
+    height: var(--h-t);
+  }
 }
 @media (max-width: 749.9px) {
   .canvas {
@@ -405,6 +432,23 @@ img {
   height: 100%;
   border: 0;
 }
+/* The player's title and play circles are drawn in the capture's pixels, so the
+   tablet band scales them with the box they sit in. */
+@media (min-width: 750px) and (max-width: 999.9px) {
+  .canvas .blk.filmtitle {
+    font-size: 1.8312cqw;
+    gap: 1.6277cqw;
+  }
+  .canvas .blk.filmtitle .play {
+    width: 4.4761cqw;
+    height: 4.4761cqw;
+  }
+  .canvas .facade .play {
+    width: 6.5106cqw;
+    height: 6.5106cqw;
+    margin: -3.2553cqw 0 0 -3.2553cqw;
+  }
+}
 
 /* Footer ------------------------------------------------------------------ */
 /* The footer's blocks are placed from the capture, so the band needs the
@@ -445,6 +489,11 @@ img {
 }
 .site-footer .social a:hover {
   text-decoration: underline;
+}
+@media (min-width: 750px) and (max-width: 999.9px) {
+  .site-footer .social {
+    gap: 2.8484cqw;
+  }
 }
 .site-footer img {
   height: 100%;

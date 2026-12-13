@@ -200,48 +200,67 @@ const browser = await chromium.launch();
   await ctx.close();
 }
 
-// 7. A picture that has its own phone rendering uses it on a phone.
+// 7. Every picture uses the rendition its box is owed, at both pixel densities:
+// the phone layout's crop below the breakpoint, the 1440 crop from 750 up, and
+// the widest original where the page has no crop of that shape. The expected
+// file comes from the manifest, not from the markup's own media queries, so a
+// swapped source or a moved breakpoint fails here rather than on the live site.
 {
-  const ctx = await browser.newContext({ ...devices['iPhone 12'], viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
-  const page = await ctx.newPage();
-  const wrong = [];
-  let checked = 0;
-  for (const slug of ['today-s-the-day-brand-campaign', 'now-you-brand-campaign', '23andme-dna-day-2023']) {
-    await page.goto(`${local}${slug}/`, { waitUntil: 'domcontentloaded' });
-    await page.evaluate(async () => {
-      for (let y = 0; y < document.documentElement.scrollHeight; y += window.innerHeight * 0.8) {
-        window.scrollTo(0, y);
-        await new Promise((r) => setTimeout(r, 150));
-      }
-    });
-    await page.waitForTimeout(400);
-    const results = await page.evaluate(() => [...document.querySelectorAll('picture')].map((pic) => {
-      const phone = pic.querySelector('source[media*="749.9"]');
-      const crop1440 = pic.querySelector('source[media*="1449.9"]');
-      const img = pic.querySelector('img');
-      if (!img || !img.currentSrc) return null;
-      const used = img.currentSrc.split('/').pop();
-      return {
-        wanted: phone ? phone.getAttribute('srcset').split('/').pop() : null,
-        // A 1440 crop must never reach a phone: the extractor records no phone
-        // rendition when that crop is the widest one's, and the widest one is
-        // what a phone is owed then.
-        crop1440: crop1440 ? crop1440.getAttribute('srcset').split('/').pop() : null,
-        crop1440Media: crop1440 ? crop1440.getAttribute('media') : null,
-        widest: img.getAttribute('src').split('/').pop(),
-        used,
-      };
-    }).filter(Boolean));
-    checked += results.length;
-    for (const r of results) {
-      if (r.crop1440Media && !/min-width:\s*750px/.test(r.crop1440Media)) wrong.push(`${slug}: the 1440 crop applies below 750px (${r.crop1440Media})`);
-      if (r.used === r.crop1440) wrong.push(`${slug}: a phone renders the 1440 crop ${r.used}`);
-      if (!r.wanted) continue;
-      if (r.used !== r.wanted) wrong.push(`${slug}: ${r.used} instead of ${r.wanted}`);
+  const manifest = JSON.parse(await readFile(path.join(root, 'images/manifest.json'), 'utf8'));
+  const rows = new Map();
+  for (const row of manifest.images) {
+    for (const file of [row.file, row.mobile?.file, row.wide?.file]) {
+      if (file) rows.set(file.split('/').pop(), row);
     }
   }
-  check('a picture with a phone rendering uses it on a phone', checked > 0 && wrong.length === 0, `${checked} checked, ${wrong.slice(0, 2).join(' ')}`);
-  await ctx.close();
+  const name = (p) => (p || '').split('/').pop();
+  const expectedFor = (row, width) => name(((width < 750 ? row.mobile : row.wide)?.file) || row.file);
+  const runs = [[320, 1], [390, 1], [749, 1], [750, 1], [768, 1], [820, 1], [982, 1], [983, 1], [999, 1], [1000, 1], [1440, 1], [390, 2], [768, 2], [983, 2], [999, 2], [1440, 2]];
+  const slugs = ['home', 'today-s-the-day-brand-campaign', 'now-you-brand-campaign', '23andme-dna-day-2023'];
+  let checked = 0;
+  const wrong = [];
+  for (const [w, dpr] of runs) {
+    const ctx = await browser.newContext({ viewport: { width: w, height: 900 }, deviceScaleFactor: dpr });
+    const page = await ctx.newPage();
+    for (const slug of slugs) {
+      await page.goto(slug === 'home' ? local : `${local}${slug}/`, { waitUntil: 'domcontentloaded' });
+      await page.evaluate(async () => {
+        for (let y = 0; y < document.documentElement.scrollHeight; y += window.innerHeight * 0.8) {
+          window.scrollTo(0, y);
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        window.scrollTo(0, 0);
+      });
+      await page.waitForTimeout(150);
+      const pics = await page.evaluate(() => [...document.querySelectorAll('.canvas picture')].map((pic) => {
+        const phone = pic.querySelector('source[media*="max-width: 749.9px"], source[media*="max-width:749.9px"]');
+        const crop = pic.querySelector('source[media*="1449.9"]');
+        const img = pic.querySelector('img');
+        return {
+          used: img ? img.currentSrc.split('/').pop() : null,
+          src: img ? img.getAttribute('src').split('/').pop() : null,
+          phone: phone ? { file: phone.getAttribute('srcset').split('/').pop(), media: phone.getAttribute('media') } : null,
+          crop: crop ? { file: crop.getAttribute('srcset').split('/').pop(), media: crop.getAttribute('media') } : null,
+        };
+      }));
+      for (const pic of pics) {
+        const row = pic.src && rows.get(pic.src);
+        if (!row) {
+          wrong.push(`${w}@${dpr} ${slug}: ${pic.src} is not a manifest picture`);
+          continue;
+        }
+        checked += 1;
+        const wanted = expectedFor(row, w);
+        if (pic.used !== wanted) wrong.push(`${w}@${dpr} ${slug}: ${pic.src} rendered ${pic.used}, wanted ${wanted}`);
+        // A crop belongs to its own band only: the phone's never above 750, the
+        // 1440 crop never below it.
+        if (pic.phone && !/max-width:\s*749.9px/.test(pic.phone.media)) wrong.push(`${w}@${dpr} ${slug}: the phone crop applies outside the phone band (${pic.phone.media})`);
+        if (pic.crop && !/min-width:\s*750px/.test(pic.crop.media)) wrong.push(`${w}@${dpr} ${slug}: the 1440 crop applies below 750px (${pic.crop.media})`);
+      }
+    }
+    await ctx.close();
+  }
+  check('every picture uses the crop its width is owed, at 1× and 2×', checked > 0 && wrong.length === 0, `${checked} checked, ${wrong.slice(0, 3).join(' ')}`);
 }
 
 // 8. Picture boxes sit where the layout says at 1440 — the geometry interpolates from
@@ -374,6 +393,121 @@ const browser = await chromium.launch();
   check('the sitemap carries no unescaped XML', !/&(?!(amp|lt|gt|quot|apos);|#)/.test(xml), xml.slice(0, 80));
   const escaped = sitemapXml(['/a&b', '/c<d'], { site, base: BASE });
   check('the sitemap escapes an address it has to', escaped.includes('/a&amp;b') && escaped.includes('/c&lt;d') && !escaped.includes('/a&b'), escaped.split('\n')[2] || '');
+  await ctx.close();
+}
+
+// 11. Every page fits the window it is given. Between the phone layout and the
+// design width the same 983px canvas is drawn at the viewport's scale, so nothing
+// sits past the right edge, no line of text is clipped, and the home page's
+// pictures start below the prompt instead of over it.
+{
+  const widths = [320, 390, 749, 750, 768, 820, 982, 983, 999, 1000, 1024, 1440];
+  const slugs = ['', 'contact-8/', 'now-you-brand-campaign/', 'about/'];
+  // The gap the capture keeps between the prompt and the first picture: the grid
+  // starts below the words, and a flowed prompt keeps that same gap.
+  const homeLayout = JSON.parse(await readFile(path.join(root, 'src/layout/home.json'), 'utf8'));
+  const phoneRef = (() => {
+    const prompt = (homeLayout.mobile.blocks || []).find((b) => (b.text || '').startsWith('Scroll down'));
+    const grid = Math.min(...(homeLayout.mobile.gallery || []).map((g) => g.rect.y));
+    return prompt && Number.isFinite(grid) ? grid - (prompt.rect.y + prompt.rect.h) : null;
+  })();
+  const problems = [];
+  let checked = 0;
+  for (const w of widths) {
+    const ctx = await browser.newContext({ viewport: { width: w, height: 900 }, deviceScaleFactor: 1 });
+    const page = await ctx.newPage();
+    for (const slug of slugs) {
+      await page.goto(`${local}${slug}`, { waitUntil: 'load' });
+      await page.waitForTimeout(120);
+      const m = await page.evaluate(() => {
+        const de = document.documentElement;
+        const canvas = document.querySelector('.canvas');
+        const cv = canvas.getBoundingClientRect();
+        // A text box may be wider than the page (the capture has boxes that are);
+        // what matters is that no rendered line of it is cropped.
+        const clipped = [];
+        const range = document.createRange();
+        for (const el of canvas.querySelectorAll('.blk.text')) {
+          if (el.getBoundingClientRect().width === 0) continue;
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            if (!node.textContent.trim()) continue;
+            range.selectNodeContents(node);
+            for (const r of range.getClientRects()) {
+              if (r.right > cv.right + 1.5 || r.left < cv.left - 1.5) clipped.push(node.textContent.trim().slice(0, 24));
+            }
+          }
+        }
+        const prompt = [...canvas.querySelectorAll('.blk.text')].find((el) => /Scroll down to see recent work/i.test(el.textContent || ''));
+        const tile = canvas.querySelector('a.blk');
+        const gap = prompt && tile ? +(tile.getBoundingClientRect().top - prompt.getBoundingClientRect().bottom).toFixed(1) : null;
+        const navContact = [...document.querySelectorAll('.site-header .nav-item')].find((a) => a.textContent.trim() === 'Contact');
+        const nr = navContact ? navContact.getBoundingClientRect() : null;
+        return {
+          clientW: de.clientWidth,
+          scrollW: de.scrollWidth,
+          canvasW: +cv.width.toFixed(1),
+          clipped,
+          gap,
+          navContact: nr ? { right: +nr.right.toFixed(1), w: nr.width, bottom: +nr.bottom.toFixed(1) } : null,
+          tiles: canvas.querySelectorAll('a.blk').length,
+        };
+      });
+      checked += 1;
+      if (m.scrollW > m.clientW + 1) problems.push(`w=${w} ${slug || '/'}: ${m.scrollW} wide in a ${m.clientW} window`);
+      if (m.clipped.length) problems.push(`w=${w} ${slug || '/'}: text cropped — ${[...new Set(m.clipped)].slice(0, 2).join(', ')}`);
+      if (w >= 750 && (!m.navContact || m.navContact.right > m.clientW + 0.5 || m.navContact.w === 0)) {
+        problems.push(`w=${w} ${slug || '/'}: Contact outside the window ${JSON.stringify(m.navContact)}`);
+      }
+      if (!slug && m.tiles !== 11) problems.push(`w=${w} home: ${m.tiles} Work tiles`);
+      if (!slug && m.gap !== null) {
+        // Below the breakpoint the grid keeps the capture's own 320px gap; above
+        // it the design's own spacing applies, so the words only have to clear it.
+        const least = w < 750 && phoneRef ? (phoneRef - 1.5) * (w / 320) : 1;
+        if (m.gap < least) problems.push(`w=${w} home: the first picture is ${m.gap}px below the prompt, wanted ${least.toFixed(1)}`);
+      }
+    }
+    await ctx.close();
+  }
+  check('every page fits its window and keeps the prompt clear of the pictures', checked > 0 && problems.length === 0, `${checked} page/width pairs, ${problems.slice(0, 3).join(' ')}`);
+}
+
+// 12. The menu belongs to the phone layout: growing past the breakpoint with it
+// open gives the page back its scroll, its focus and its closed state, and it
+// stays closed on the way back.
+{
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
+  const page = await ctx.newPage();
+  await page.goto(local, { waitUntil: 'load' });
+  await page.click('.burger');
+  await page.waitForTimeout(200);
+  await page.setViewportSize({ width: 1024, height: 800 });
+  await page.waitForTimeout(250);
+  const grown = await page.evaluate(async () => {
+    window.scrollTo(0, 500);
+    await new Promise((r) => setTimeout(r, 150));
+    const el = document.activeElement;
+    return {
+      hidden: document.getElementById('mobile-menu').hidden,
+      overflow: document.body.style.overflow,
+      expanded: document.querySelector('.burger').getAttribute('aria-expanded'),
+      scrollY: window.scrollY,
+      focusOnScreen: !!el && el.getBoundingClientRect().width > 0,
+    };
+  });
+  check('the open menu releases the page when the window grows past 750', grown.hidden && grown.overflow === '' && grown.expanded === 'false' && grown.scrollY > 0 && grown.focusOnScreen, JSON.stringify(grown));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(250);
+  const shrunk = await page.evaluate(() => ({
+    hidden: document.getElementById('mobile-menu').hidden,
+    overflow: document.body.style.overflow,
+    expanded: document.querySelector('.burger').getAttribute('aria-expanded'),
+  }));
+  check('and it stays closed when the window comes back to a phone', shrunk.hidden && shrunk.overflow === '' && shrunk.expanded === 'false', JSON.stringify(shrunk));
+  await page.mouse.wheel(0, 400);
+  await page.waitForTimeout(250);
+  const wheeled = await page.evaluate(() => window.scrollY);
+  check('a phone page scrolls again after the menu crossed to desktop', wheeled > 0, `${wheeled}`);
   await ctx.close();
 }
 

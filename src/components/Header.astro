@@ -87,6 +87,21 @@ const isActive = (path) => current === path;
   };
   toggle?.addEventListener('click', () => overlay && setOpen(overlay.hidden));
   close?.addEventListener('click', () => setOpen(false));
+  // The overlay belongs to the phone layout: when the window grows past the
+  // breakpoint — a rotation, or a resize — its own state has to go with it, or
+  // the page keeps the menu's scroll lock while the menu is no longer drawn.
+  const desktop = window.matchMedia('(min-width: 750px)');
+  const release = () => {
+    if (!overlay) return;
+    const held = !overlay.hidden && overlay.contains(document.activeElement);
+    setOpen(false);
+    if (!held) return;
+    const first = document.querySelector('.site-header .nav-item a, .site-header .logo');
+    if (first instanceof HTMLElement) first.focus({ preventScroll: true });
+  };
+  desktop.addEventListener('change', (e) => {
+    if (e.matches) release();
+  });
   overlay?.addEventListener('click', (e) => {
     const target = e.target as HTMLElement;
     if (target instanceof HTMLAnchorElement) {
