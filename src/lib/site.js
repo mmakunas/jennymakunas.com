@@ -676,12 +676,20 @@ export function composePage(slug) {
     t.mobileBottom += mobilePush;
   }
 
+  // The flow already carries a block under the prompt down by the prompt's own
+  // overflow, keeping the captured gap; the grid's push is the same distance, so
+  // a block below it takes the larger of the two rather than both.
+  const mobileTopOf = (i, m) => {
+    const top = mobFlow.tops[i].top;
+    return m.rect.y >= mobileGridTop ? Math.max(top, m.rect.y + mobilePush) : top;
+  };
+
   // The canvas is as tall as the phone layout actually draws, pushed blocks and
   // pictures included.
   let mobileBottom = mob.height;
   entries.forEach(({ m }, i) => {
     if (!m) return;
-    mobileBottom = Math.max(mobileBottom, mobFlow.tops[i].bottom + (m.rect.y >= mobileGridTop ? mobilePush : 0));
+    mobileBottom = Math.max(mobileBottom, mobileTopOf(i, m) + (mobFlow.tops[i].bottom - mobFlow.tops[i].top));
   });
   for (const t of tiles) mobileBottom = Math.max(mobileBottom, t.mobileBottom);
 
@@ -691,10 +699,7 @@ export function composePage(slug) {
     shared: sharedCss(b),
     desktopCss: withTop(layoutCss(b, 'desktop'), linCss(deskFlow.tops[i].top, wideFlow.tops[i].top, 'top')),
     tabletCss: tabletLayoutCss(b, deskFlow.tops[i].top),
-    mobileCss: withTop(
-      m ? layoutCss(m, 'mobile') : '',
-      `top:${mq(mobFlow.tops[i].top + (m && m.rect.y >= mobileGridTop ? mobilePush : 0))}`,
-    ),
+    mobileCss: withTop(m ? layoutCss(m, 'mobile') : '', `top:${mq(m ? mobileTopOf(i, m) : mobFlow.tops[i].top)}`),
   }));
 
   // The captured hairlines ride with the blocks above them: if a text box grew,

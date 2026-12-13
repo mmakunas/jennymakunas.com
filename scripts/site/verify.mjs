@@ -479,6 +479,40 @@ const browser = await chromium.launch();
   check('every page fits its window and keeps the prompt clear of the pictures', checked > 0 && problems.length === 0, `${checked} page/width pairs, ${problems.slice(0, 3).join(' ')}`);
 }
 
+// 11b. All fifteen pages inside the tablet band and at its edges: the window is
+// never overrun and no block of words sits on a picture. (A captured heading box
+// already runs a few pixels past the 983 design at 983 on `base`, so the line
+// measure stays with the four pages above where the whole composition is checked.)
+{
+  const widths = [750, 768, 999];
+  const problems = [];
+  let checked = 0;
+  for (const w of widths) {
+    const ctx = await browser.newContext({ viewport: { width: w, height: 900 }, deviceScaleFactor: 1 });
+    const page = await ctx.newPage();
+    for (const p of pages) {
+      await page.goto(`${local}${p.path.replace(/^\//, '')}`, { waitUntil: 'load' });
+      await page.waitForTimeout(100);
+      const m = await page.evaluate(() => {
+        const de = document.documentElement;
+        const canvas = document.querySelector('.canvas');
+        const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, right: r.right, bottom: r.bottom }; };
+        const texts = [...canvas.querySelectorAll('.blk.text')].filter((el) => el.getBoundingClientRect().width > 0).map(box);
+        const media = [...canvas.querySelectorAll('.blk.image, .blk.video, a.blk')].filter((el) => el.getBoundingClientRect().width > 0).map(box);
+        const hit = (a, b) => a.x < b.right - 1.5 && b.x < a.right - 1.5 && a.y < b.bottom - 1.5 && b.y < a.bottom - 1.5;
+        let overlaps = 0;
+        for (const t of texts) for (const i of media) if (hit(t, i)) overlaps += 1;
+        return { clientW: de.clientWidth, scrollW: de.scrollWidth, overlaps };
+      });
+      checked += 1;
+      if (m.scrollW > m.clientW + 1) problems.push(`w=${w} ${p.path}: ${m.scrollW} wide in a ${m.clientW} window`);
+      if (m.overlaps) problems.push(`w=${w} ${p.path}: ${m.overlaps} block(s) of words on a picture`);
+    }
+    await ctx.close();
+  }
+  check('all fifteen pages fit the tablet band with nothing over a picture', checked === widths.length * pages.length && problems.length === 0, `${checked} page/width pairs, ${problems.slice(0, 3).join(' ')}`);
+}
+
 // 12. The menu belongs to the phone layout: growing past the breakpoint with it
 // open gives the page back its scroll, its focus and its closed state, and it
 // stays closed on the way back.
@@ -513,10 +547,15 @@ const browser = await chromium.launch();
     expanded: document.querySelector('.burger').getAttribute('aria-expanded'),
   }));
   check('and it stays closed when the window comes back to a phone', shrunk.hidden && shrunk.overflow === '' && shrunk.expanded === 'false', JSON.stringify(shrunk));
+  const before = await page.evaluate(async () => {
+    window.scrollTo(0, 0);
+    await new Promise((r) => setTimeout(r, 100));
+    return window.scrollY;
+  });
   await page.mouse.wheel(0, 400);
   await page.waitForTimeout(250);
   const wheeled = await page.evaluate(() => window.scrollY);
-  check('a phone page scrolls again after the menu crossed to desktop', wheeled > 0, `${wheeled}`);
+  check('a phone page scrolls again after the menu crossed to desktop', wheeled > before, `${before} → ${wheeled}`);
   await ctx.close();
 }
 
