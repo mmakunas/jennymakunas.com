@@ -448,6 +448,18 @@ img {
     height: 6.5106cqw;
     margin: -3.2553cqw 0 0 -3.2553cqw;
   }
+  /* The arrow inside each circle keeps the capture's share of it, 18/11 and
+     12/7 against a 983px canvas. */
+  .canvas .facade .play::after {
+    border-left-width: 1.8312cqw;
+    border-top-width: 1.1186cqw;
+    border-bottom-width: 1.1186cqw;
+  }
+  .canvas .blk.filmtitle .play::after {
+    border-left-width: 1.2208cqw;
+    border-top-width: 0.7121cqw;
+    border-bottom-width: 0.7121cqw;
+  }
 }
 
 /* Footer ------------------------------------------------------------------ */
