@@ -140,11 +140,13 @@ path. `/robots.txt` is not generated.
   mailto and social links, every page's canonical address and share fields, each
   description quoting the page it belongs to, the 15-entry sitemap at this build's
   addresses, the mobile menu opening, holding the keyboard and navigating, the
-  trailer's facade, the Work dropdown, and the layout at twelve widths from 320 to
-  1440 — no page wider than its window, no cropped line of text, the home grid
-  clear of the prompt, Contact on screen, the eleven Work links present. The crop
-  check reads the manifest itself, so every picture is held to the rendition its
-  width is owed at 1× and 2×, on its own page as well.
+  trailer's facade, the Work dropdown, the menu handing the page back its scroll
+  when the window grows past 750, and the layout at twelve widths from 320 to 1440
+  on four pages — no page wider than its window, no cropped line of text, the home
+  grid clear of the prompt, Contact on screen, the eleven Work links present — plus
+  all fifteen pages at 750, 768 and 999 with nothing of the words over a picture.
+  The crop check reads the manifest itself, so every picture is held to the
+  rendition its width is owed at 1× and 2×, on its own page as well.
 - `npm run shots` — the 30-pair fidelity pass into `shots/`: every page at 1440
   and 390, with Wix blocked, beside the live Wix page.
 - `npm run measure` — the same comparison as numbers: block positions against the
