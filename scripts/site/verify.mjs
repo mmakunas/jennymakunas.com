@@ -7,13 +7,14 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { sitemapXml } from '../../src/lib/sitemap.js';
 
 const root = process.cwd();
 const dist = path.join(root, 'dist');
 const BASE = (process.env.BASE || '/').replace(/\/?$/, '/');
 const pages = JSON.parse(await readFile(path.join(root, 'src/layout/pages.json'), 'utf8'));
 
-const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.pdf': 'application/pdf' };
+const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.pdf': 'application/pdf', '.xml': 'application/xml' };
 const server = createServer(async (req, res) => {
   const url = decodeURIComponent((req.url || '/').split('?')[0]);
   const rel = url.startsWith(BASE) ? url.slice(BASE.length) : url.replace(/^\//, '');
@@ -303,6 +304,76 @@ const browser = await chromium.launch();
     return menu ? [...menu.querySelectorAll('a')].filter((a) => a.getBoundingClientRect().height > 0).length : 0;
   });
   check('Work dropdown shows 11 case studies', n === 11, `${n}`);
+  await ctx.close();
+}
+
+// 10. Sharing and search: the head fields Wix carried, one description per page
+// quoted from that page's own copy, one canonical per route, and a sitemap over
+// the same route list, at the address this build is published at.
+{
+  const site = (process.env.SITE || 'https://www.jennymakunas.com').replace(/\/$/, '');
+  const prefix = BASE === '/' ? '' : BASE.replace(/\/$/, '');
+  const published = (p) => `${site}${prefix}${p}`;
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const problems = [];
+  const canonicals = [];
+  const borrowed = [];
+  let siteLine = '';
+  for (const p of pages) {
+    await page.goto(`${local}${p.path.replace(/^\//, '')}`, { waitUntil: 'domcontentloaded' });
+    const head = await page.evaluate(() => {
+      const contents = (sel) => [...document.querySelectorAll(sel)].map((el) => el.getAttribute('content'));
+      const pairs = (sel, key) => [...document.querySelectorAll(sel)].map((el) => [el.getAttribute(key), el.getAttribute('content')]);
+      return {
+        title: document.title,
+        canonical: [...document.querySelectorAll('link[rel="canonical"]')].map((l) => l.getAttribute('href')),
+        description: contents('meta[name="description"]'),
+        og: Object.fromEntries(pairs('meta[property^="og:"]', 'property')),
+        twitter: Object.fromEntries(pairs('meta[name^="twitter:"]', 'name')),
+        text: document.body.innerText.replace(/\s+/g, ' '),
+      };
+    });
+    const where = p.slug;
+    if (head.canonical.length !== 1) problems.push(`${where}: ${head.canonical.length} canonical links, wanted one`);
+    else if (head.canonical[0] !== published(p.path)) problems.push(`${where}: canonical ${head.canonical[0]} (wanted ${published(p.path)})`);
+    else canonicals.push(head.canonical[0]);
+    if (head.og['og:url'] !== head.canonical[0]) problems.push(`${where}: og:url ${head.og['og:url']} (canonical ${head.canonical[0]})`);
+    if (head.og['og:title'] !== head.title || head.twitter['twitter:title'] !== head.title) problems.push(`${where}: share titles differ from the page title`);
+    if (head.og['og:site_name'] !== 'Jenny Makunas' || head.og['og:type'] !== 'website') problems.push(`${where}: og:site_name/og:type as captured on Wix, got ${head.og['og:site_name']}/${head.og['og:type']}`);
+    if (head.twitter['twitter:card'] !== 'summary_large_image') problems.push(`${where}: twitter:card ${head.twitter['twitter:card']}`);
+    const description = head.description[0] || '';
+    // A description is an excerpt of the page's own words, never new copy: with
+    // its cut mark off it has to be found in the page as rendered. The one page
+    // whose copy carries no sentence (Contact is a card of labels and numbers)
+    // carries the Work page's line instead, checked against it after the loop.
+    const excerpt = description.replace(/…$/, '');
+    if (!description) problems.push(`${where}: no description`);
+    else if (description.length > 170) problems.push(`${where}: description is ${description.length} characters`);
+    else if (!head.text.includes(excerpt)) borrowed.push({ where, description, path: p.path });
+    if (p.path === '/') siteLine = description;
+  }
+  for (const b of borrowed) {
+    // Only Contact may leave the page's own words; every other page, the Work
+    // page included, has to quote its own body, so a page that quietly loses its
+    // copy cannot publish the Work line in its place.
+    const borrows = b.path === '/contact-8' && siteLine && b.description === siteLine;
+    if (!borrows) problems.push(`${b.where}: description is not a quote of the page: "${b.description.slice(0, 40)}…"`);
+  }
+  check('every route declares one canonical and one share address', problems.length === 0, problems.slice(0, 3).join('; '));
+  check('the 15 share addresses are distinct', new Set(canonicals).size === pages.length, `${new Set(canonicals).size}`);
+
+  const res = await fetch(`${local}sitemap.xml`);
+  const xml = res.status === 200 ? await res.text() : '';
+  // The location text is XML-escaped; a route that needs it still has to match
+  // the address the page publishes.
+  const unescape = (s) => s.replace(/&(amp|lt|gt|quot|apos);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[e]));
+  const locs = [...xml.matchAll(/<loc>([^<]*)<\/loc>/g)].map((m) => unescape(m[1]));
+  check('the sitemap answers as XML', res.status === 200 && /xml/.test(res.headers.get('content-type') || ''), `${res.status} ${res.headers.get('content-type')}`);
+  check('the sitemap lists the 15 routes at this build’s addresses', locs.length === pages.length && pages.every((p) => locs.includes(published(p.path))), `${locs.length} locs`);
+  check('the sitemap carries no unescaped XML', !/&(?!(amp|lt|gt|quot|apos);|#)/.test(xml), xml.slice(0, 80));
+  const escaped = sitemapXml(['/a&b', '/c<d'], { site, base: BASE });
+  check('the sitemap escapes an address it has to', escaped.includes('/a&amp;b') && escaped.includes('/c&lt;d') && !escaped.includes('/a&b'), escaped.split('\n')[2] || '');
   await ctx.close();
 }
 

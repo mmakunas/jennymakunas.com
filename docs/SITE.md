@@ -95,16 +95,37 @@ OFL licences. No font request leaves the site. `scripts/extract.py` fetches thos
 two families at a pinned version (`SUBSTITUTES`), so a fresh extraction reproduces
 `public/fonts/` byte for byte and `--check` can prove it.
 
+## Head, descriptions and the sitemap
+
+Each page's head carries the share fields Wix's own heads carried — `og:title`,
+`og:url`, `og:site_name`, `og:type`, `twitter:card`, `twitter:title` — rebuilt
+from the page's title, its canonical address and the site name in the header,
+plus one `description`. Wix published no description on any page, so each is
+quoted from that page's own copy (`src/lib/meta.js`): the first paragraph long
+enough to read as a sentence, a heading on the Work page, and the Work page's
+pitch on the one page whose copy holds no sentence (Contact is a card of labels
+and numbers). An excerpt longer than 160 characters is cut at a sentence end when
+one falls inside the limit and at least 60 characters in, and otherwise after the
+last whole word it fits. No description introduces a word the site does not
+already say.
+
+`/sitemap.xml` is written at build time (`src/pages/sitemap.xml.ts`) from the
+same content tree the pages are generated from, so a page that exists is a page
+the sitemap lists. Each build lists itself: the `SITE` origin plus the `BASE`
+path. `/robots.txt` is not generated.
+
 ## Checks
 
 - `npm run build` — Astro build, then `lint:paths`, which fails on an absolute
   `href`/`src` that skips the base and on any request to a Wix domain.
 - `npm run lint:paths` also covers `srcset`, `poster` and CSS `url()`, so a
   protocol-relative or base-skipping URL fails wherever it hides.
-- `npm run verify` — 52 behaviour checks on the built site: every route 200, no
+- `npm run verify` — 58 behaviour checks on the built site: every route 200, no
   third-party requests, nine films with posters and no control bar before play, the
-  mailto and social links, every page's canonical address, the mobile menu opening,
-  holding the keyboard and navigating, the trailer's facade, the Work dropdown.
+  mailto and social links, every page's canonical address and share fields, each
+  description quoting the page it belongs to, the 15-entry sitemap at this build's
+  addresses, the mobile menu opening, holding the keyboard and navigating, the
+  trailer's facade, the Work dropdown.
 - `npm run shots` — the 30-pair fidelity pass into `shots/`: every page at 1440
   and 390, with Wix blocked, beside the live Wix page.
 - `npm run measure` — the same comparison as numbers: block positions against the
