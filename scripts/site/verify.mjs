@@ -14,7 +14,7 @@ const dist = path.join(root, 'dist');
 const BASE = (process.env.BASE || '/').replace(/\/?$/, '/');
 const pages = JSON.parse(await readFile(path.join(root, 'src/layout/pages.json'), 'utf8'));
 
-const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.pdf': 'application/pdf', '.xml': 'application/xml' };
+const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.pdf': 'application/pdf', '.xml': 'application/xml' };
 const server = createServer(async (req, res) => {
   const url = decodeURIComponent((req.url || '/').split('?')[0]);
   const rel = url.startsWith(BASE) ? url.slice(BASE.length) : url.replace(/^\//, '');
@@ -597,6 +597,97 @@ const browser = await chromium.launch();
   await page.waitForTimeout(250);
   const wheeled = await page.evaluate(() => window.scrollY);
   check('a phone page scrolls again after the menu crossed to desktop', wheeled > before, `${before} → ${wheeled}`);
+  await ctx.close();
+}
+
+// 13. Site icons: every route declares the local SVG and 16/32/48 ICO under
+// the active base, and both answer with valid icon payloads rather than 404.
+{
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const wantedIco = `${BASE}favicon.ico`;
+  const wantedSvg = `${BASE}favicon.svg`;
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const badRoutes = [];
+  for (const p of pages) {
+    await page.goto(`${local}${p.path.replace(/^\//, '')}`, { waitUntil: 'domcontentloaded' });
+    const icons = await page.evaluate(() =>
+      [...document.querySelectorAll('link[rel~="icon"]')].map((l) => ({
+        href: l.getAttribute('href'),
+        type: l.getAttribute('type'),
+        sizes: l.getAttribute('sizes'),
+      }))
+    );
+    const hasIco = icons.some((i) => i.href === wantedIco && i.sizes === '16x16 32x32 48x48');
+    const hasSvg = icons.some((i) => i.href === wantedSvg && i.type === 'image/svg+xml');
+    if (icons.length !== 2 || !hasIco || !hasSvg) badRoutes.push(`${p.slug}: ${JSON.stringify(icons)}`);
+  }
+  check('every route declares the SVG and ICO site icons', badRoutes.length === 0, badRoutes.slice(0, 2).join('; '));
+
+  const icoRes = await fetch(`${origin}${wantedIco}`);
+  const icoBuf = icoRes.status === 200 ? Buffer.from(await icoRes.arrayBuffer()) : Buffer.alloc(0);
+  const icoSizes = [];
+  let icoValid = icoRes.status === 200
+    && /icon/.test(icoRes.headers.get('content-type') || '')
+    && icoBuf.length >= 6
+    && icoBuf.readUInt16LE(0) === 0
+    && icoBuf.readUInt16LE(2) === 1;
+  if (icoValid) {
+    const count = icoBuf.readUInt16LE(4);
+    const dirEnd = 6 + count * 16;
+    if (count !== 3 || icoBuf.length < dirEnd) {
+      icoValid = false;
+    } else {
+      for (let i = 0; i < count; i++) {
+        const off = 6 + i * 16;
+        const w = icoBuf[off] || 256;
+        const h = icoBuf[off + 1] || 256;
+        const bytes = icoBuf.readUInt32LE(off + 8);
+        const imgOff = icoBuf.readUInt32LE(off + 12);
+        if (bytes === 0 || imgOff < dirEnd || imgOff + bytes > icoBuf.length) {
+          icoValid = false;
+          break;
+        }
+        const isPng = bytes >= 24 && icoBuf.subarray(imgOff, imgOff + 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) && icoBuf.subarray(imgOff + 12, imgOff + 16).toString('ascii') === 'IHDR';
+        const pngMatches = isPng && icoBuf.readUInt32BE(imgOff + 16) === w && icoBuf.readUInt32BE(imgOff + 20) === h;
+        const bmpMatches = !isPng && bytes >= 40 && icoBuf.readUInt32LE(imgOff) === 40 && icoBuf.readInt32LE(imgOff + 4) === w && icoBuf.readInt32LE(imgOff + 8) === h * 2;
+        if (!pngMatches && !bmpMatches) {
+          icoValid = false;
+          break;
+        }
+        icoSizes.push(`${w}x${h}`);
+      }
+    }
+  }
+  const icoDecoded = await page.evaluate((src) => new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve({ ok: img.naturalWidth > 0 && img.naturalHeight > 0, w: img.naturalWidth, h: img.naturalHeight });
+    img.onerror = () => resolve({ ok: false, w: 0, h: 0 });
+    img.src = src;
+  }), wantedIco);
+  const icoSizesOk = icoSizes.slice().sort().join(',') === '16x16,32x32,48x48';
+  check('the declared favicon.ico serves a 16/32/48 icon', icoValid && icoSizesOk && icoDecoded.ok, `status=${icoRes.status} sizes=${icoSizes.join(',')} decoded=${icoDecoded.w}x${icoDecoded.h}`);
+
+  const svgRes = await fetch(`${origin}${wantedSvg}`);
+  const svgText = svgRes.status === 200 ? await svgRes.text() : '';
+  const svgWithoutNs = svgText.replaceAll('http://www.w3.org/2000/svg', '');
+  const svgExternal = [...svgWithoutNs.matchAll(/(?:https?:)?\/\/[^\s"'<>)]+/gi)].map((m) => m[0]);
+  const svgDecoded = await page.evaluate((src) => new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve({ ok: img.naturalWidth > 0 && img.naturalWidth === img.naturalHeight, w: img.naturalWidth, h: img.naturalHeight });
+    img.onerror = () => resolve({ ok: false, w: 0, h: 0 });
+    img.src = src;
+  }), wantedSvg);
+  const svgValid = svgRes.status === 200
+    && /image\/svg\+xml/.test(svgRes.headers.get('content-type') || '')
+    && svgText.trimStart().startsWith('<svg')
+    && svgText.includes('viewBox="0 0 64 64"')
+    && svgText.includes('fill="#3b313f"')
+    && svgText.includes('fill="#dbdbdb"')
+    && svgText.includes('<path ')
+    && svgExternal.length === 0
+    && svgDecoded.ok;
+  check('the declared favicon.svg serves the J monogram SVG', svgValid, `status=${svgRes.status} type=${svgRes.headers.get('content-type')} decoded=${svgDecoded.w}x${svgDecoded.h}`);
   await ctx.close();
 }
 

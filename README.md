@@ -21,6 +21,8 @@ Wix site, not the output, when the source of truth changes.
 - `public/files/` — the About page's C.V. PDF, which Wix served from its own file host.
 - `content/_site.md` — the header nav in its served order and the footer as served (the
   social links, the email, the phone, the © line), so the shared chrome is generated too.
+- `public/favicon.svg` and `public/favicon.ico` — the site's J monogram icon (vector plus
+  a 16/32/48 ICO generated from it), kept locally rather than extracted from Wix.
 
 Three conventions the generator uses, because Markdown has no other way to say them:
 
@@ -60,7 +62,7 @@ npm run preview
 ```
 
 `npm run build` fails if any absolute `href`/`src` skips the base or anything asks
-a Wix domain. `npm run verify` runs 63 behaviour checks against the built output,
+a Wix domain. `npm run verify` runs 66 behaviour checks against the built output,
 `npm run measure` diffs block positions against the live site, and `npm run shots`
 writes the 30 side-by-side fidelity comparisons into `shots/`. How the layout is
 measured and applied is in `docs/SITE.md`.
