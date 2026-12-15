@@ -69,6 +69,9 @@ const linCss = (a, b, prop) => {
   return `${prop}:${scale(c, m)}`;
 };
 const mq = (px) => `${fmt((px / MOBILE_DESIGN) * 100)}cqw`;
+// The tablet band (750–999.9) draws the 983 composition at the window's
+// scale, so a captured length is that share of the canvas width.
+const tq = (px) => `${fmt((px / REF) * 100)}cqw`;
 
 const FONT_STACK = {
   cormorant: "'Cormorant Garamond', Georgia, 'Times New Roman', serif",
@@ -123,6 +126,45 @@ const layoutCss = (block, mode) => {
 
 // Replaces the top of a block's declarations with a computed one.
 const withTop = (css, top) => String(css).replace(/(^|;)top:[^;]*/, `$1${top}`);
+
+// The tablet band's type size. It is the capture's own, scaled with the canvas —
+// except for a box the capture draws past the page edge (Wix lets a heading run
+// into the margin), where the band fits the words to the room the canvas leaves
+// at the same line count, so no last letter is cut.
+const tabletSize = (block) => {
+  const r = block.rect;
+  const s = block.style || {};
+  const size = block.fit || s.size;
+  if (!size || block.kind !== 'text' || !block.html) return size;
+  const room = REF - r.x;
+  if (r.w <= room || room <= 0) return size;
+  const line = s.lineHeight || s.size * 1.2;
+  return fitSize(block.html, {
+    width: room,
+    family: family(s.font),
+    size,
+    weight: s.weight || 400,
+    spacing: s.spacing,
+    lines: Math.max(1, Math.round(r.h / line)),
+  });
+};
+
+// The tablet band: the block's 983 rect as a share of the canvas, with its type
+// scaled by the same share so the capture's line breaks hold at any width in it.
+const tabletLayoutCss = (block, top) => {
+  const r = block.rect;
+  const s = block.style || {};
+  const out = [`left:${tq(r.x)}`, `width:${tq(r.w)}`, `top:${tq(top)}`];
+  if (block.kind !== 'text') out.push(`height:${tq(r.h)}`);
+  if (s.size) {
+    const size = tabletSize(block);
+    out.push(`font-size:${tq(size)}`);
+    if (s.lineHeight) out.push(`line-height:${tq(s.lineHeight * (size / s.size))}`);
+  }
+  if (s.align) out.push(`text-align:${s.align}`);
+  if (s.spacing) out.push(`letter-spacing:${tq(s.spacing)}`);
+  return out.join(';');
+};
 
 // A player URL carries Wix's own origin in its query string; the rebuild links
 // to the film itself, so reduce an embed URL to the video it plays.
@@ -410,12 +452,14 @@ function footerData() {
     ...row,
     shared: sharedCss({ style: row.style }),
     desktopCss: layoutCss({ kind: 'text', rect: row.rect, wide: { ...row.rect, ...(row.wide || {}) }, style: row.style }, 'desktop'),
+    tabletCss: tabletLayoutCss({ kind: 'text', rect: row.rect, style: row.style }, row.rect.y),
     mobileCss: layoutCss({ kind: 'text', rect: row.mobile, style: row.style }, 'mobile'),
   });
   return {
     height: s.desktop.footer.rect.h,
     mobileHeight: s.mobile.footer.rect.h,
     heightCss: `${fmt(s.desktop.footer.rect.h)}px`,
+    tabletHeightCss: tq(s.desktop.footer.rect.h),
     mobileHeightCss: mq(s.mobile.footer.rect.h),
     blocks: rows.map(decorate),
   };
@@ -456,6 +500,7 @@ function tileData(slug, images, headerH, mobileHeaderH) {
       const cell = desk[at];
       const wideCell = wide[at] || cell;
       const m = mob.find((c) => c.id === id);
+      const atRef = shift(cell.rect);
       return {
         cls: `t${i}`,
         src: image.src,
@@ -465,9 +510,10 @@ function tileData(slug, images, headerH, mobileHeaderH) {
         href: image.href || null,
         fit: cell.fit || 'cover',
         shared: 'font-family:inherit',
-        desktopCss: layoutCss({ kind: 'image', rect: shift(cell.rect), wide: shift(wideCell.rect), style: {} }, 'desktop'),
+        desktopCss: layoutCss({ kind: 'image', rect: atRef, wide: shift(wideCell.rect), style: {} }, 'desktop'),
+        tabletCss: tabletLayoutCss({ kind: 'image', rect: atRef, style: {} }, atRef.y),
         mobileCss: m ? layoutCss({ ...m, rect: shiftMobile(m.rect), kind: 'image', style: {} }, 'mobile') : '',
-        top: shift(cell.rect).y,
+        top: atRef.y,
         wideTop: shift(wideCell.rect).y,
         mobileTop: m ? shiftMobile(m.rect).y : 0,
         bottom: shift(cell.rect).y + cell.rect.h,
@@ -638,12 +684,47 @@ export function composePage(slug) {
     MOBILE_DESIGN,
   );
 
+  // The phone capture puts the tile grid a fixed gap below the prompt, but the
+  // prompt's real line count can run past its captured box, and the grid is not
+  // in the flow. Everything from the grid down moves by that overflow so the
+  // first picture never covers the words above it. Split and the tile shift have
+  // both taken the phone header off already, so these are canvas coordinates.
+  const mobileGridTop = tiles.length ? Math.min(...tiles.map((t) => t.mobileTop)) : Infinity;
+  let mobilePush = 0;
+  entries.forEach(({ m }, i) => {
+    if (!m || m.rect.y + m.rect.h > mobileGridTop + 1) return;
+    mobilePush = Math.max(mobilePush, mobFlow.tops[i].bottom - (m.rect.y + m.rect.h));
+  });
+  for (const t of tiles) {
+    if (!t.mobileTop) continue;
+    t.mobileCss = withTop(t.mobileCss, `top:${mq(t.mobileTop + mobilePush)}`);
+    t.mobileBottom += mobilePush;
+  }
+
+  // The flow already carries a block under the prompt down by the prompt's own
+  // overflow, keeping the captured gap; the grid's push is the same distance, so
+  // a block below it takes the larger of the two rather than both.
+  const mobileTopOf = (i, m) => {
+    const top = mobFlow.tops[i].top;
+    return m.rect.y >= mobileGridTop ? Math.max(top, m.rect.y + mobilePush) : top;
+  };
+
+  // The canvas is as tall as the phone layout actually draws, pushed blocks and
+  // pictures included.
+  let mobileBottom = mob.height;
+  entries.forEach(({ m }, i) => {
+    if (!m) return;
+    mobileBottom = Math.max(mobileBottom, mobileTopOf(i, m) + (mobFlow.tops[i].bottom - mobFlow.tops[i].top));
+  });
+  for (const t of tiles) mobileBottom = Math.max(mobileBottom, t.mobileBottom);
+
   const blocks = entries.map(({ b, m, cls }, i) => ({
     ...b,
     cls,
     shared: sharedCss(b),
     desktopCss: withTop(layoutCss(b, 'desktop'), linCss(deskFlow.tops[i].top, wideFlow.tops[i].top, 'top')),
-    mobileCss: withTop(m ? layoutCss(m, 'mobile') : '', `top:${mq(mobFlow.tops[i].top)}`),
+    tabletCss: tabletLayoutCss(b, deskFlow.tops[i].top),
+    mobileCss: withTop(m ? layoutCss(m, 'mobile') : '', `top:${mq(m ? mobileTopOf(i, m) : mobFlow.tops[i].top)}`),
   }));
 
   // The captured hairlines ride with the blocks above them: if a text box grew,
@@ -661,14 +742,11 @@ export function composePage(slug) {
     const wr = (l.desktop.rulesWide || [])[i] || r;
     const deskTop = r.y - desk.headerH + deskShift(r.y - desk.headerH);
     const wideTop = wr.y - desk.headerH + wideShift(wr.y - desk.headerH);
+    const weight = `border-top:${fmt(r.weight || 1)}px solid ${r.color}`;
     return {
       cls: `rule${i}`,
-      css: [
-        linCss(r.x, wr.x, 'left'),
-        linCss(r.w, wr.w, 'width'),
-        linCss(deskTop, wideTop, 'top'),
-        `border-top:${fmt(r.weight || 1)}px solid ${r.color}`,
-      ].join(';'),
+      css: [linCss(r.x, wr.x, 'left'), linCss(r.w, wr.w, 'width'), linCss(deskTop, wideTop, 'top'), weight].join(';'),
+      tabletCss: [`left:${tq(r.x)}`, `width:${tq(r.w)}`, `top:${tq(deskTop)}`, weight].join(';'),
     };
   });
 
@@ -698,7 +776,8 @@ export function composePage(slug) {
     blocks,
     height: desk.height,
     heightCss: scale(hg.c, hg.m),
-    mobileHeightCss: mq(Math.max(mob.height, mobFlow.bottom, tileBottom('mobileBottom'))),
+    tabletHeightCss: tq(growRef),
+    mobileHeightCss: mq(mobileBottom),
     mobileHeight: mob.height,
     headerHeight: desk.headerH,
     mobileHeaderHeight: mob.headerH,
@@ -709,30 +788,45 @@ export function composePage(slug) {
   };
 }
 
-// Combines the two breakpoints into one stylesheet of media-queried rules.
+// Combines the three bands into one stylesheet of media-queried rules: the phone
+// layout below 750, the whole 983 composition scaled to the window from 750 up to
+// the design width, and the design itself from there. The bands turn over at 1000,
+// not at the 983 design width, so the window's own scrollbar — which the media
+// query counts and the canvas does not — cannot take the design's right edge with
+// it.
+const TABLET = '@media (min-width:750px) and (max-width:999.9px)';
+const DESKTOP = '@media (min-width:1000px)';
+const PHONE = '@media (max-width:749.9px)';
 export function pageCss(composed) {
   const rules = [];
-  const emit = (cls, shared, desktopCss, mobileCss) => {
-    rules.push(`@media (min-width:750px){.${cls}{${shared};${desktopCss}}}`);
-    rules.push(`@media (max-width:749.9px){.${cls}{${shared};${mobileCss}}}`);
+  const emit = (cls, shared, desktopCss, tabletCss, mobileCss) => {
+    rules.push(`${DESKTOP}{.${cls}{${shared};${desktopCss}}}`);
+    if (tabletCss) rules.push(`${TABLET}{.${cls}{${shared};${tabletCss}}}`);
+    rules.push(`${PHONE}{.${cls}{${shared};${mobileCss}}}`);
   };
-  for (const b of composed.blocks) emit(b.cls, b.shared, b.desktopCss, b.mobileCss);
-  for (const t of composed.tiles || []) emit(t.cls, t.shared, t.desktopCss, t.mobileCss);
-  for (const r of composed.rules || []) rules.push(`@media (min-width:750px){.${r.cls}{position:absolute;${r.css}}}`);
+  for (const b of composed.blocks) emit(b.cls, b.shared, b.desktopCss, b.tabletCss, b.mobileCss);
+  for (const t of composed.tiles || []) emit(t.cls, t.shared, t.desktopCss, t.tabletCss, t.mobileCss);
+  for (const r of composed.rules || []) {
+    rules.push(`${DESKTOP}{.${r.cls}{position:absolute;${r.css}}}`);
+    rules.push(`${TABLET}{.${r.cls}{position:absolute;${r.tabletCss}}}`);
+  }
   for (const b of composed.footer.blocks) {
     if (b.hideMobile) {
-      rules.push(`@media (min-width:750px){.${b.cls}{${b.shared};${b.desktopCss}}}`);
-      rules.push(`@media (max-width:749.9px){.${b.cls}{display:none}}`);
+      rules.push(`${DESKTOP}{.${b.cls}{${b.shared};${b.desktopCss}}}`);
+      rules.push(`${TABLET}{.${b.cls}{${b.shared};${b.tabletCss}}}`);
+      rules.push(`${PHONE}{.${b.cls}{display:none}}`);
     } else {
-      emit(b.cls, b.shared, b.desktopCss, b.mobileCss);
+      emit(b.cls, b.shared, b.desktopCss, b.tabletCss, b.mobileCss);
     }
   }
-  rules.push(`@media (min-width:750px){.site-footer{height:${composed.footer.heightCss}}}`);
-  rules.push(`@media (max-width:749.9px){.site-footer{height:${composed.footer.mobileHeightCss}}}`);
+  rules.push(`${DESKTOP}{.site-footer{height:${composed.footer.heightCss}}}`);
+  rules.push(`${TABLET}{.site-footer{height:${composed.footer.tabletHeightCss}}}`);
+  rules.push(`${PHONE}{.site-footer{height:${composed.footer.mobileHeightCss}}}`);
   return rules.join('\n');
 }
 
 // Header stylesheet: absolute nav positions at desktop, logo and burger at mobile.
+// The tablet band places the same row in shares of the canvas.
 export function chromeCss(composed) {
   const { header } = composed;
   const rules = [];
@@ -740,13 +834,16 @@ export function chromeCss(composed) {
     const { c, m } = lin(item.rect.x, item.wide.x);
     const w = lin(item.rect.w, item.wide.w);
     rules.push(
-      `@media (min-width:750px){.nav-${i}{left:${scale(c, m)};width:${scale(w.c, w.m)};top:${fmt(item.rect.y)}px;height:${fmt(item.rect.h)}px}}`,
+      `${DESKTOP}{.nav-${i}{left:${scale(c, m)};width:${scale(w.c, w.m)};top:${fmt(item.rect.y)}px;height:${fmt(item.rect.h)}px}}`,
     );
+    const r = item.rect;
+    rules.push(`${TABLET}{.nav-${i}{left:${tq(r.x)};width:${tq(r.w)};top:${tq(r.y)};height:${tq(r.h)}}}`);
   });
   const logo = header.logo;
   if (logo) {
     const { c, m } = lin(logo.rect.x, logo.wide.x);
-    rules.push(`@media (min-width:750px){.logo{left:${scale(c, m)};width:${fmt(logo.rect.w)}px;top:${fmt(logo.rect.y)}px}}`);
+    rules.push(`${DESKTOP}{.logo{left:${scale(c, m)};width:${fmt(logo.rect.w)}px;top:${fmt(logo.rect.y)}px}}`);
+    rules.push(`${TABLET}{.logo{left:${tq(logo.rect.x)};width:${tq(logo.rect.w)};top:${tq(logo.rect.y)}}}`);
   }
   if (header.mobileLogo) {
     rules.push(`@media (max-width:749.9px){.logo{left:${mq(header.mobileLogo.rect.x)};width:${mq(header.mobileLogo.rect.w)};top:${mq(header.mobileLogo.rect.y)}}}`);

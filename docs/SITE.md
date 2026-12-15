@@ -13,9 +13,18 @@ Measured from the free Wix site on 2026-10-31 with Playwright, page by page.
   vertical offsets and stretch horizontally with the viewport: a still at
   `x=205.8, w=205.8` at 983 is at `x=40, w=320` at 1440 while its height stays
   400. So every block was captured at 983 and again at 1440, and the build
-  interpolates linearly between the two: `left: calc(a + b·100cqw)`. Above 983px
-  the canvas is never narrower than the design; below it the phone layout takes
-  over.
+  interpolates linearly between the two: `left: calc(a + b·100cqw)` from 1000px up
+  (the canvas is never narrower than the design there).
+- **Between the phone layout and the desktop one (750–999.9px) the same 983px page
+  is drawn at the window's scale**: every captured length — position, box, type
+  size, rule, header row, footer band — is its share of 983 in `cqw`, so the
+  composition, its crops and its line breaks hold and nothing runs off the right
+  edge. A box the capture draws past the page edge — Wix lets a campaign heading
+  run into the margin — keeps its line count but is fitted to the room the canvas
+  leaves, so no last letter is cut. The phone layout takes over below 750. The band
+  turns over at 1000 rather than at the 983 design width because a media query
+  counts the window's scrollbar and the canvas does not, so turning over at 983
+  would let a classic 15–17px scrollbar take the design's right edge.
 - **Phones get a different layout**, a 320px canvas that the browser scales to the
   device width: a header with a hamburger instead of the nav row, blocks stacked
   instead of side by side, and its own type sizes. The build reproduces it as a
@@ -44,6 +53,10 @@ each Markdown block goes:
 - **The phone layout** pairs against the desktop one on the *captured* wording, so
   editing a word of copy cannot re-pair its boxes; a block with no phone twin fails
   the build the same way.
+- **On phones the Work grid starts below the flowed prompt**, keeping the gap the
+  capture shows between them: a prompt that runs past its captured box (Jost wraps
+  one line where Futura did not) carries the grid, the closing contact action and
+  the page's height down with it instead of letting the first picture cover it.
 - **A bulleted list** is one Markdown block but several boxes: the first box
   carries the list and the rest are its continuation.
 - A box with nothing in `content/` is an orphan and is reported by
@@ -59,7 +72,9 @@ The header and footer words come from `content/_site.md`; their positions come
 from the capture (`src/layout/site.json`). The active page is tinted the accent
 the live site uses. Below 750px the header becomes the logo and a hamburger, and
 the menu is the site's own: Work expands to the 11 case studies, Thoughts to its
-two links, then About and Contact.
+two links, then About and Contact. The menu is the phone layout's, so when the
+window grows past 750px with it open — a rotation or a resize — it closes, gives
+the page its scroll back and puts the keyboard on a control that is still drawn.
 
 ## Media decisions (Michael, 2026-10-31)
 
@@ -120,12 +135,18 @@ path. `/robots.txt` is not generated.
   `href`/`src` that skips the base and on any request to a Wix domain.
 - `npm run lint:paths` also covers `srcset`, `poster` and CSS `url()`, so a
   protocol-relative or base-skipping URL fails wherever it hides.
-- `npm run verify` — 58 behaviour checks on the built site: every route 200, no
+- `npm run verify` — 63 behaviour checks on the built site: every route 200, no
   third-party requests, nine films with posters and no control bar before play, the
   mailto and social links, every page's canonical address and share fields, each
   description quoting the page it belongs to, the 15-entry sitemap at this build's
   addresses, the mobile menu opening, holding the keyboard and navigating, the
-  trailer's facade, the Work dropdown.
+  trailer's facade, the Work dropdown, the menu handing the page back its scroll
+  when the window grows past 750, and the layout at twelve widths from 320 to 1440
+  on four pages — no page wider than its window, no cropped line of text, the home
+  grid clear of the prompt, Contact on screen, the eleven Work links present — plus
+  all fifteen pages at 750, 768 and 999 with nothing of the words over a picture.
+  The crop check reads the manifest itself, so every picture is held to the
+  rendition its width is owed at 1× and 2×, on its own page as well.
 - `npm run shots` — the 30-pair fidelity pass into `shots/`: every page at 1440
   and 390, with Wix blocked, beside the live Wix page.
 - `npm run measure` — the same comparison as numbers: block positions against the
