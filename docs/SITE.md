@@ -59,6 +59,13 @@ each Markdown block goes:
   the page's height down with it instead of letting the first picture cover it.
 - **A bulleted list** is one Markdown block but several boxes: the first box
   carries the list and the rest are its continuation.
+- **Captured foreground colour and mobile phone links** are mapped explicitly
+  from the layout JSON onto the Markdown content, never by copying raw Wix HTML:
+  when a captured block paints all of its visible text in an inner inline colour
+  span (the `#dbdbdb` body copy and links on `/about`), that colour overrides
+  the pink parent default while headings stay pink; when the mobile capture marks
+  a phone number as `tel:`, the matching number from the Markdown renders as a
+  `tel:` link.
 - A box with nothing in `content/` is an orphan and is reported by
   `node scripts/site/report.mjs`; a block in `content/` with no box would be a
   leftover. Today the only orphans are empty paragraphs Wix leaves behind.
@@ -69,7 +76,9 @@ all, which is why `lint:paths` can assert that no request leaves the built site.
 ## Chrome
 
 The header and footer words come from `content/_site.md`; their positions come
-from the capture (`src/layout/site.json`). The active page is tinted the accent
+from the capture (`src/layout/site.json`). The footer contact line honours the
+captured `#c1c6d1` light contact colour and renders both its email (`mailto:`)
+and phone (`tel:`) links explicitly in `Footer.astro`. The active page is tinted the accent
 the live site uses. Below 750px the header becomes the logo and a hamburger, and
 the menu is the site's own: Work expands to the 11 case studies, Thoughts to its
 two links, then About and Contact. The menu is the phone layout's, so when the
@@ -139,7 +148,7 @@ Each page links the local J monogram site icon under the active `BASE`:
   `href`/`src` that skips the base and on any request to a Wix domain.
 - `npm run lint:paths` also covers `srcset`, `poster` and CSS `url()`, so a
   protocol-relative or base-skipping URL fails wherever it hides.
-- `npm run verify` — 66 behaviour checks on the built site: every route 200, no
+- `npm run verify` — 70 behaviour checks on the built site: every route 200, no
   third-party requests, nine films with posters and no control bar before play, the
   mailto and social links, every page's canonical address and share fields, each
   description quoting the page it belongs to, the 15-entry sitemap at this build's
@@ -151,7 +160,11 @@ Each page links the local J monogram site icon under the active `BASE`:
   screen, the eleven Work links present — plus all fifteen pages at 750, 768 and
   999 with nothing of the words over a picture. The crop check reads the manifest
   itself, so every picture is held to the rendition its width is owed at 1× and 2×,
-  on its own page as well.
+  on its own page as well. Four further checks hold About body text and links to
+  their `#dbdbdb` 8.94:1 contrast with pink headings, verify the C.V. PDF link
+  and About copy, hold the footer contact line to `#c1c6d1` (7.23:1) and its
+  spacing across desktop, tablet and phone, and verify all 17 `tel:` links
+  across the 15 pages without adding a form.
 - `npm run shots` — the 30-pair fidelity pass into `shots/`: every page at 1440
   and 390, with Wix blocked, beside the live Wix page.
 - `npm run measure` — the same comparison as numbers: block positions against the

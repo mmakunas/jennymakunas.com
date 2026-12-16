@@ -87,6 +87,108 @@ const family = (font) => {
   return 'system';
 };
 
+const SAFE_COLOR = /^(?:#[0-9a-f]{3,8}|rgba?\(\s*\d+(?:\s*,\s*\d+){2}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\))$/i;
+const PHONE_RE = /(?<![\w+])(?:\+\d[\d\s().-]{6,18}\d|(?:\(\d{3}\)\s*|\d{3}[-.\s])\d{3}[-.\s]\d{4})(?!\d)/g;
+const telHref = (text) => `tel:${text.replace(/[^\d+]/g, '')}`;
+const hasCapturedTel = (capturedHtml) => /<a\b[^>]*\bhref\s*=\s*["']tel:/i.test(String(capturedHtml || ''));
+
+// Wix sometimes leaves a block's outer <p> on the site's pink default while
+// painting all of its visible words in an inner inline color span (as on the
+// About page). Read that foreground color explicitly without carrying raw Wix
+// markup into the rendered page, and only when every visible run agrees.
+const capturedTextColor = (capturedHtml) => {
+  const html = String(capturedHtml || '');
+  const usedColors = new Set();
+  const stack = [];
+  let hasUncoloredText = false;
+  for (const token of html.split(/(<[^>]+>)/)) {
+    if (!token) continue;
+    if (token.startsWith('<')) {
+      const close = /^<\/(span|a)\b/i.exec(token);
+      if (close) {
+        const tag = close[1].toLowerCase();
+        for (let i = stack.length - 1; i >= 0; i -= 1) {
+          if (stack[i].tag === tag) {
+            stack.splice(i, 1);
+            break;
+          }
+        }
+        continue;
+      }
+      const open = /^<(span|a)\b/i.exec(token);
+      if (open && !/\/>$/.test(token)) {
+        const styleAttr = /\bstyle\s*=\s*"([^"]*)"/i.exec(token)?.[1]
+          ?? /\bstyle\s*=\s*'([^']*)'/i.exec(token)?.[1]
+          ?? '';
+        let own = null;
+        for (const m of styleAttr.matchAll(/(?:^|;)\s*color\s*:\s*([^;]+)/gi)) {
+          const val = m[1].trim();
+          if (SAFE_COLOR.test(val)) own = val.toLowerCase();
+        }
+        const inherited = stack.length ? stack[stack.length - 1].color : null;
+        stack.push({ tag: open[1].toLowerCase(), color: own || inherited });
+      }
+      continue;
+    }
+    const text = token.replace(/&nbsp;/gi, ' ').replace(/[\s\u200b]+/g, '');
+    if (!text) continue;
+    const active = stack.length ? stack[stack.length - 1].color : null;
+    if (active) usedColors.add(active);
+    else hasUncoloredText = true;
+  }
+  return !hasUncoloredText && usedColors.size === 1 ? [...usedColors][0] : null;
+};
+
+// Turns plain-text phone numbers in rendered Markdown HTML into tel: links
+// while leaving existing anchors and HTML tags untouched.
+const linkPhonesInHtml = (html) => {
+  let inAnchor = 0;
+  return String(html)
+    .split(/(<[^>]+>)/)
+    .map((token) => {
+      if (!token) return '';
+      if (token.startsWith('<')) {
+        if (/^<a\b/i.test(token)) inAnchor += 1;
+        else if (/^<\/a\b/i.test(token)) inAnchor = Math.max(0, inAnchor - 1);
+        return token;
+      }
+      if (inAnchor > 0) return token;
+      return token.replace(PHONE_RE, (match) => `<a href="${telHref(match)}">${match}</a>`);
+    })
+    .join('');
+};
+
+// Maps the Markdown contact line from `content/_site.md` into explicit text and
+// link segments so `Footer.astro` renders mailto: and tel: links without raw HTML.
+const footerContactParts = (markdown, linkPhones) => {
+  const unescape = (s) => s.replace(/\\([*[\]])/g, '$1');
+  const parts = [];
+  const pushPlain = (raw) => {
+    const text = unescape(raw);
+    if (!text) return;
+    if (!linkPhones) {
+      parts.push({ text });
+      return;
+    }
+    let last = 0;
+    for (const m of text.matchAll(PHONE_RE)) {
+      if (m.index > last) parts.push({ text: text.slice(last, m.index) });
+      parts.push({ text: m[0], href: telHref(m[0]) });
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) parts.push({ text: text.slice(last) });
+  };
+  const source = String(markdown || '');
+  let last = 0;
+  for (const m of source.matchAll(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g)) {
+    if (m.index > last) pushPlain(source.slice(last, m.index));
+    parts.push({ text: unescape(m[1]), href: m[2], ...(m[3] ? { title: m[3] } : {}) });
+    last = m.index + m[0].length;
+  }
+  if (last < source.length) pushPlain(source.slice(last));
+  return parts;
+};
+
 // Declarations shared by both breakpoints: everything about type that the Wix
 // capture fixes in absolute terms.
 const sharedCss = (block) => {
@@ -304,10 +406,17 @@ function zip(contentBlocks, layoutBlocks, { byText = false } = {}) {
       if (absorb) listSlots = absorb;
       if (content.type === 'list' && content.items > 1) listSlots = content.items - 1;
       const shaped = content.type === 'text' ? shapedHtml(content.html, lb.html, lb.style) : null;
+      const color = capturedTextColor(lb.html);
+      const style = {
+        ...(lb.style || {}),
+        ...(color ? { color } : {}),
+        ...(shaped ? { size: shaped.size } : {}),
+      };
       placed.push({
         ...lb,
+        capturedHtml: lb.html,
         content,
-        style: shaped ? { ...lb.style, size: shaped.size } : lb.style,
+        style,
         html: withBase(shaped ? shaped.html : content.html),
         list: content.type === 'list',
       });
@@ -430,11 +539,22 @@ function footerData() {
     },
     {
       cls: 'f1',
-      html: withBase(inline(sc.contact)),
+      parts: footerContactParts(sc.contact, hasCapturedTel(mBlocks[0]?.html) || hasCapturedTel(dBlocks[0]?.html)),
       rect: { x: 211.5, y: 91, w: 560, h: 21 },
       wide: { x: 440, y: 91, w: 560, h: 21 },
       mobile: { x: 80, y: 20, w: 162, h: 42 },
-      style: { font: 'cormorantgaramond-semibold', size: 17, color: 'rgb(217, 75, 149)' },
+      // Wix paints the footer contact line with palette class `color_37`
+      // (`#c1c6d1`, the same color captured on the footer's social links),
+      // while the outer `<p>` inherits the site's pink default.
+      style: {
+        font: 'cormorantgaramond-semibold',
+        size: 17,
+        color:
+          capturedTextColor(dBlocks[0]?.html) ||
+          (/\bcolor_37\b/.test(dBlocks[0]?.html || '') ? dLinks[0]?.style?.color || 'rgb(193, 198, 209)' : null) ||
+          dBlocks[0]?.style?.color ||
+          'rgb(193, 198, 209)',
+      },
     },
     {
       cls: 'f2',
@@ -718,14 +838,21 @@ export function composePage(slug) {
   });
   for (const t of tiles) mobileBottom = Math.max(mobileBottom, t.mobileBottom);
 
-  const blocks = entries.map(({ b, m, cls }, i) => ({
-    ...b,
-    cls,
-    shared: sharedCss(b),
-    desktopCss: withTop(layoutCss(b, 'desktop'), linCss(deskFlow.tops[i].top, wideFlow.tops[i].top, 'top')),
-    tabletCss: tabletLayoutCss(b, deskFlow.tops[i].top),
-    mobileCss: withTop(m ? layoutCss(m, 'mobile') : '', `top:${mq(m ? mobileTopOf(i, m) : mobFlow.tops[i].top)}`),
-  }));
+  const blocks = entries.map(({ b, m, cls }, i) => {
+    const html =
+      b.kind === 'text' && !b.list && b.html && (hasCapturedTel(m?.capturedHtml) || hasCapturedTel(b.capturedHtml))
+        ? linkPhonesInHtml(b.html)
+        : b.html;
+    return {
+      ...b,
+      html,
+      cls,
+      shared: sharedCss(b),
+      desktopCss: withTop(layoutCss(b, 'desktop'), linCss(deskFlow.tops[i].top, wideFlow.tops[i].top, 'top')),
+      tabletCss: tabletLayoutCss(b, deskFlow.tops[i].top),
+      mobileCss: withTop(m ? layoutCss(m, 'mobile') : '', `top:${mq(m ? mobileTopOf(i, m) : mobFlow.tops[i].top)}`),
+    };
+  });
 
   // The captured hairlines ride with the blocks above them: if a text box grew,
   // the rules under it move down with everything else.

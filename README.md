@@ -34,6 +34,9 @@ Three conventions the generator uses, because Markdown has no other way to say t
   until a visitor clicks.
 - The Contact page keeps the email as `mailto:`, the phone as `tel:` and the three social
   links. Its form is dropped by Michael's decision; a static host cannot accept it.
+  The About page and shared footer also render their existing phone numbers as
+  `tel:` links at build time while keeping `content/about.md` and `content/_site.md`
+  unchanged from the extractor.
 
 ## Regenerating
 
@@ -62,7 +65,7 @@ npm run preview
 ```
 
 `npm run build` fails if any absolute `href`/`src` skips the base or anything asks
-a Wix domain. `npm run verify` runs 66 behaviour checks against the built output,
+a Wix domain. `npm run verify` runs 70 behaviour checks against the built output,
 `npm run measure` diffs block positions against the live site, and `npm run shots`
 writes the 30 side-by-side fidelity comparisons into `shots/`. How the layout is
 measured and applied is in `docs/SITE.md`.
