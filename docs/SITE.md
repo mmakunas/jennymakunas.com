@@ -129,24 +129,29 @@ same content tree the pages are generated from, so a page that exists is a page
 the sitemap lists. Each build lists itself: the `SITE` origin plus the `BASE`
 path. `/robots.txt` is not generated.
 
+Each page links the local J monogram site icon under the active `BASE`:
+`public/favicon.svg` (Cormorant Garamond `#dbdbdb` on `#3b313f`) and a 16/32/48
+`public/favicon.ico` generated from it.
+
 ## Checks
 
 - `npm run build` — Astro build, then `lint:paths`, which fails on an absolute
   `href`/`src` that skips the base and on any request to a Wix domain.
 - `npm run lint:paths` also covers `srcset`, `poster` and CSS `url()`, so a
   protocol-relative or base-skipping URL fails wherever it hides.
-- `npm run verify` — 63 behaviour checks on the built site: every route 200, no
+- `npm run verify` — 66 behaviour checks on the built site: every route 200, no
   third-party requests, nine films with posters and no control bar before play, the
   mailto and social links, every page's canonical address and share fields, each
   description quoting the page it belongs to, the 15-entry sitemap at this build's
-  addresses, the mobile menu opening, holding the keyboard and navigating, the
-  trailer's facade, the Work dropdown, the menu handing the page back its scroll
-  when the window grows past 750, and the layout at twelve widths from 320 to 1440
-  on four pages — no page wider than its window, no cropped line of text, the home
-  grid clear of the prompt, Contact on screen, the eleven Work links present — plus
-  all fifteen pages at 750, 768 and 999 with nothing of the words over a picture.
-  The crop check reads the manifest itself, so every picture is held to the
-  rendition its width is owed at 1× and 2×, on its own page as well.
+  addresses, the declared SVG and 16/32/48 ICO site icons, the mobile menu opening,
+  holding the keyboard and navigating, the trailer's facade, the Work dropdown, the
+  menu handing the page back its scroll when the window grows past 750, and the
+  layout at twelve widths from 320 to 1440 on four pages — no page wider than its
+  window, no cropped line of text, the home grid clear of the prompt, Contact on
+  screen, the eleven Work links present — plus all fifteen pages at 750, 768 and
+  999 with nothing of the words over a picture. The crop check reads the manifest
+  itself, so every picture is held to the rendition its width is owed at 1× and 2×,
+  on its own page as well.
 - `npm run shots` — the 30-pair fidelity pass into `shots/`: every page at 1440
   and 390, with Wix blocked, beside the live Wix page.
 - `npm run measure` — the same comparison as numbers: block positions against the
