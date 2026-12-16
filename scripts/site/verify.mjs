@@ -1224,7 +1224,7 @@ const browser = await chromium.launch();
   }
   check('all 15 pages expose one <h1> with no skipped heading levels', headingProblems.length === 0, headingProblems.slice(0, 3).join('; '));
 
-  // 16b. Reviewed media metadata coverage + linked image names + approved alts.
+  // 16b. Reviewed media metadata coverage + zero pending_review + zero filename alts.
   const metaProblems = [];
   const seenImgKeys = new Set();
   const seenVidKeys = new Set();
@@ -1241,28 +1241,42 @@ const browser = await chromium.launch();
           if (!b.alt || isFilenameAlt(b.alt)) metaProblems.push(`${p.slug}: linked image ${b.src} has bad alt "${b.alt}"`);
         } else {
           if (b.mediaKey) seenImgKeys.add(b.mediaKey);
-          if (b.metaStatus === 'unmapped') metaProblems.push(`${p.slug}: unmapped image ${b.src} (${b.mediaKey})`);
-          if (b.metaStatus === 'approved' && !b.decorative && (!b.alt || isFilenameAlt(b.alt))) {
-            metaProblems.push(`${p.slug}: approved informative image ${b.src} has bad alt "${b.alt}"`);
+          if (b.metaStatus !== 'approved') metaProblems.push(`${p.slug}: image ${b.src} status=${b.metaStatus}`);
+          if (!b.decorative && (!b.alt || isFilenameAlt(b.alt))) {
+            metaProblems.push(`${p.slug}: informative image ${b.src} has bad alt "${b.alt}"`);
           }
-          if (b.metaStatus === 'approved' && b.decorative && b.alt !== '') {
+          if (b.decorative && b.alt !== '') {
             metaProblems.push(`${p.slug}: decorative image ${b.src} has non-empty alt "${b.alt}"`);
           }
         }
       }
       if (b.content?.type === 'video') {
         if (b.content.mediaKey) seenVidKeys.add(b.content.mediaKey);
-        if (b.content.captionsStatus === 'unmapped') metaProblems.push(`${p.slug}: unmapped video ${b.content.src}`);
+        if (b.content.captionsStatus !== 'approved' && b.content.captionsStatus !== 'muted-ambient') {
+          metaProblems.push(`${p.slug}: video ${b.content.src} captionsStatus=${b.content.captionsStatus}`);
+        }
       }
+    }
+    await page.goto(`${local}${p.path.replace(/^\//, '')}`, { waitUntil: 'domcontentloaded' });
+    const domImgs = await page.evaluate(() =>
+      [...document.querySelectorAll('img')].map((el) => ({
+        src: el.getAttribute('src') || '',
+        hasAlt: el.hasAttribute('alt'),
+        alt: el.getAttribute('alt') ?? '',
+      })),
+    );
+    for (const img of domImgs) {
+      if (!img.hasAlt) metaProblems.push(`${p.slug}: <img> missing alt (${img.src})`);
+      else if (img.alt && isFilenameAlt(img.alt)) metaProblems.push(`${p.slug}: filename-like DOM alt "${img.alt}"`);
     }
   }
   const unusedImgs = Object.keys(mediaMeta.images || {}).filter((k) => !seenImgKeys.has(k));
   const unusedVids = Object.keys(mediaMeta.videos || {}).filter((k) => !seenVidKeys.has(k));
   if (unusedImgs.length) metaProblems.push(`unused image meta keys: ${unusedImgs.slice(0, 2).join(', ')}`);
   if (unusedVids.length) metaProblems.push(`unused video meta keys: ${unusedVids.slice(0, 2).join(', ')}`);
-  check('media-meta maps all 62 case-study images and 9 videos while keeping linked names intact', metaProblems.length === 0, metaProblems.slice(0, 3).join('; '));
+  check('all 62 case-study images and 9 videos are approved in media-meta with zero filename alts', metaProblems.length === 0, metaProblems.slice(0, 3).join('; '));
 
-  // 16c. Local WebVTT captions: 7 tracks under BASE, text/vtt HTTP 200, parsed cues.
+  // 16c. Local WebVTT captions: all 8 audio films under BASE, text/vtt HTTP 200, parsed cues.
   const captionProblems = [];
   let captionTracks = 0;
   const vttPages = pages.filter((p) =>
@@ -1289,6 +1303,7 @@ const browser = await chromium.launch();
           label: el.getAttribute('label') || '',
           mode: tr?.mode || '',
           cues: tr?.cues?.length || 0,
+          firstCueText: tr?.cues?.[0]?.text || '',
           videoLabel: v.getAttribute('aria-label') || '',
         });
       }
@@ -1299,6 +1314,9 @@ const browser = await chromium.launch();
       if (!t.src.startsWith(BASE)) captionProblems.push(`${p.slug}: track ${t.src} skips base ${BASE}`);
       if (t.srclang !== 'en' || !t.label || !t.videoLabel) captionProblems.push(`${p.slug}: incomplete track/video attrs`);
       if (t.mode !== 'showing' || t.cues <= 0) captionProblems.push(`${p.slug}: track mode=${t.mode} cues=${t.cues}`);
+      if (p.slug === 'mariah-carey-pass-the-mic' && (t.cues !== 1 || t.firstCueText !== '[Mariah Carey singing "Fantasy"]')) {
+        captionProblems.push(`mariah-carey cue mismatch: ${t.cues} "${t.firstCueText}"`);
+      }
       const res = await fetch(`http://127.0.0.1:${server.address().port}${t.src}`);
       const ct = res.headers.get('content-type') || '';
       const body = await res.text();
@@ -1307,7 +1325,7 @@ const browser = await chromium.launch();
       }
     }
   }
-  check('seven spoken-word films serve local text/vtt captions with parsed cues under the active base', captionTracks === 7 && captionProblems.length === 0, `${captionTracks} tracks${captionProblems.length ? ` — ${captionProblems.slice(0, 3).join('; ')}` : ''}`);
+  check('all eight audio films serve local text/vtt captions with parsed cues under the active base', captionTracks === 8 && captionProblems.length === 0, `${captionTracks} tracks${captionProblems.length ? ` — ${captionProblems.slice(0, 3).join('; ')}` : ''}`);
 
   // 16d. Keyboard activation, focus transfer, and error recovery on .filmtitle and .facade.
   // Playwright's bundled Chromium omits proprietary H.264, so supply a minimal

@@ -90,9 +90,25 @@ the page its scroll back and puts the keyboard on a control that is still drawn.
 - **Films** play in a native `<video>` at the player's captured box, with the
   still as `poster` and `preload="metadata"`. No control bar shows until the visitor
   starts the film, which is what Wix does: the still carries the player's title and a
-  play circle, and the click hands the film its controls. The Anna Wintour background
-  film autoplays muted and loops, as it does on Wix, and Wix gives that loop no
-  control either.
+  play circle, and activating it (pointer or keyboard) hands the film its controls,
+  transfers focus onto the player, and offers keyboard-accessible retry recovery if
+  loading fails. All eight films with audio carry local WebVTT `<track kind="captions">`
+  files under `public/captions/`, joined by stable Wix video keys in
+  `src/data/media-meta.json` so re-extraction never overwrites reviewed labels or
+  tracks. The Anna Wintour background loop stays muted with no native control bar
+  and adds a keyboard-operated Pause/Play toggle that starts still under
+  `prefers-reduced-motion: reduce` (both with and without JS). The animated GIF on
+  the same page pairs with a build-time frame-0 still under `images/stills/`
+  (served in dev by Astro middleware) and the same keyboard Pause/Play and
+  `prefers-reduced-motion: reduce` still behavior without touching `public/images/`
+  or `images/manifest.json`.
+- **Headings and image descriptions** are normalized in `src/lib/site.js` and
+  `src/data/media-meta.json` without altering captured typography or geometry: every
+  route exposes one `<h1>` with no skipped heading levels (using a visually hidden
+  `<h1>` on Hot Mess, where all three visible headings are equal `<h2>` sections),
+  decorative portraits/stills render `alt=""`, informative case-study images carry
+  reviewed descriptions keyed by stable Wix media IDs, and Home Work tiles and
+  Contact social links keep their link names intact.
 - **Pictures are cropped to their box, as Wix crops them.** Wix serves a `fill`
   rendition sized to the shape of each box. The desktop canvas keeps stretching past
   1440, so on the desktop the box only ever gets wider: the extractor reads each page
@@ -155,7 +171,7 @@ Each page links the local J monogram site icon under the active `BASE`:
   `href`/`src` that skips the base and on any request to a Wix domain.
 - `npm run lint:paths` also covers `srcset`, `poster` and CSS `url()`, so a
   protocol-relative or base-skipping URL fails wherever it hides.
-- `npm run verify` — 73 behaviour checks on the built site: every route 200, no
+- `npm run verify` — 78 behaviour checks on the built site: every route 200, no
   third-party requests, nine films with posters and no control bar before play, the
   mailto and social links, every page's canonical address and share fields, each
   description quoting the page it belongs to, the 15-entry sitemap at this build's
@@ -177,7 +193,14 @@ Each page links the local J monogram site icon under the active `BASE`:
   cold full-scroll home image bytes stay under 5 MiB at 390px 1× with all 11
   tiles decoded, zero duplicate requests, and Retina 2× step-up, and confirm
   every emitted `srcset` derivative exists under the active `BASE` while
-  leaving the GIF and `object-fit: none` image intact.
+  leaving the GIF and `object-fit: none` image intact. Five accessibility and
+  motion checks verify one `<h1>` with no skipped levels on all 15 routes, complete
+  approved `media-meta.json` coverage with zero `pending_review` entries and zero
+  filename-like `alt` strings across all 15 pages, all 8 local `text/vtt` caption
+  tracks with parsed cues under the active `BASE`, keyboard activation/focus
+  transfer/error recovery on `.filmtitle` and `.facade`, and keyboard pause, resize
+  persistence, and `prefers-reduced-motion: reduce` still states (JS on and off)
+  for the Anna Wintour loop and animated GIF.
 - `npm run shots` — the 30-pair fidelity pass into `shots/`: every page at 1440
   and 390, with Wix blocked, beside the live Wix page.
 - `npm run measure` — the same comparison as numbers: block positions against the
