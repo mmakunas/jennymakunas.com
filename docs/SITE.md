@@ -101,7 +101,14 @@ the page its scroll back and puts the keyboard on a control that is still drawn.
   different shape altogether, so the extractor reads every page again at 390 with a
   phone user agent and downloads that rendition too; the manifest keeps it inside the
   same row, and the build swaps to it below the breakpoint with `<picture>`. A phone
-  rendition is only stored when its crop differs from the desktop one.
+  rendition is only stored when its crop differs from the desktop one. At build
+  time `src/lib/images.js` generates width-scaled local derivatives under
+  `images/sized/` from each band's chosen crop (`phone || src` below 750px,
+  `crop1440 || src` from 750px to 1449.9px) using `sharp`, encoding PNG crops as
+  lossless WebP and JPEG crops as 4:4:4 MozJPEG (quality 90) while keeping ICC
+  profiles, original `public/images/` files, `images/manifest.json`, the
+  animated GIF, `object-fit: none` images, and non-WebP/`>= 1450px` fallback
+  URLs intact.
 - **The Animaniacs trailer** is a click-to-play facade: the local thumbnail and a
   play button, and the `youtube-nocookie.com` iframe is only inserted on click.
   Nothing is fetched from YouTube before that.
@@ -148,7 +155,7 @@ Each page links the local J monogram site icon under the active `BASE`:
   `href`/`src` that skips the base and on any request to a Wix domain.
 - `npm run lint:paths` also covers `srcset`, `poster` and CSS `url()`, so a
   protocol-relative or base-skipping URL fails wherever it hides.
-- `npm run verify` — 70 behaviour checks on the built site: every route 200, no
+- `npm run verify` — 73 behaviour checks on the built site: every route 200, no
   third-party requests, nine films with posters and no control bar before play, the
   mailto and social links, every page's canonical address and share fields, each
   description quoting the page it belongs to, the 15-entry sitemap at this build's
@@ -159,12 +166,18 @@ Each page links the local J monogram site icon under the active `BASE`:
   window, no cropped line of text, the home grid clear of the prompt, Contact on
   screen, the eleven Work links present — plus all fifteen pages at 750, 768 and
   999 with nothing of the words over a picture. The crop check reads the manifest
-  itself, so every picture is held to the rendition its width is owed at 1× and 2×,
-  on its own page as well. Four further checks hold About body text and links to
-  their `#dbdbdb` 8.94:1 contrast with pink headings, verify the C.V. PDF link
-  and About copy, hold the footer contact line to `#c1c6d1` (7.23:1) and its
+  itself, so every picture is held to the crop family (and aspect ratio) its
+  width is owed across phone, 1440, and `>= 1450px` boundaries at 1× and 2× —
+  including fallback URLs and pictures without a phone crop — on its own page
+  as well. Four further checks hold About body text and links to their
+  `#dbdbdb` 8.94:1 contrast with pink headings, verify the C.V. PDF link and
+  About copy, hold the footer contact line to `#c1c6d1` (7.23:1) and its
   spacing across desktop, tablet and phone, and verify all 17 `tel:` links
-  across the 15 pages without adding a form.
+  across the 15 pages without adding a form. Two responsive image checks verify
+  cold full-scroll home image bytes stay under 5 MiB at 390px 1× with all 11
+  tiles decoded, zero duplicate requests, and Retina 2× step-up, and confirm
+  every emitted `srcset` derivative exists under the active `BASE` while
+  leaving the GIF and `object-fit: none` image intact.
 - `npm run shots` — the 30-pair fidelity pass into `shots/`: every page at 1440
   and 390, with Wix blocked, beside the live Wix page.
 - `npm run measure` — the same comparison as numbers: block positions against the

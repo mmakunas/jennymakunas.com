@@ -629,6 +629,11 @@ function tileData(slug, images, headerH, mobileHeaderH) {
         alt: image.alt || '',
         href: image.href || null,
         fit: cell.fit || 'cover',
+        box: {
+          phone: m ? { w: m.rect.w, h: m.rect.h } : null,
+          tablet: { w: atRef.w, h: atRef.h },
+          desktop: { rect: { w: atRef.w, h: atRef.h }, wide: { w: wideCell.rect.w, h: wideCell.rect.h } },
+        },
         shared: 'font-family:inherit',
         desktopCss: layoutCss({ kind: 'image', rect: atRef, wide: shift(wideCell.rect), style: {} }, 'desktop'),
         tabletCss: tabletLayoutCss({ kind: 'image', rect: atRef, style: {} }, atRef.y),
@@ -843,10 +848,22 @@ export function composePage(slug) {
       b.kind === 'text' && !b.list && b.html && (hasCapturedTel(m?.capturedHtml) || hasCapturedTel(b.capturedHtml))
         ? linkPhonesInHtml(b.html)
         : b.html;
+    const box =
+      b.kind === 'image'
+        ? {
+            phone: m ? { w: m.rect.w, h: m.rect.h } : null,
+            tablet: { w: b.rect.w, h: b.rect.h },
+            desktop: {
+              rect: { w: b.rect.w, h: b.rect.h },
+              wide: { w: (b.wide || b.rect).w, h: (b.wide || b.rect).h },
+            },
+          }
+        : undefined;
     return {
       ...b,
       html,
       cls,
+      ...(box ? { box } : {}),
       shared: sharedCss(b),
       desktopCss: withTop(layoutCss(b, 'desktop'), linCss(deskFlow.tops[i].top, wideFlow.tops[i].top, 'top')),
       tabletCss: tabletLayoutCss(b, deskFlow.tops[i].top),
