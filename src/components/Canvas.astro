@@ -11,6 +11,7 @@ const { composed } = Astro.props;
 const style = `--h-d:${composed.heightCss || `${composed.height}px`};--h-t:${composed.tabletHeightCss};--h-m:${composed.mobileHeightCss}`;
 ---
 <div class="canvas" style={style}>
+  {composed.srOnlyHeading && <h1 class="sr-only">{composed.srOnlyHeading}</h1>}
   {composed.blocks.map((b) => <Block block={b} />)}
   {(composed.rules || []).map((r) => <div class={r.cls} />)}
   {(composed.tiles || []).map((t) => (

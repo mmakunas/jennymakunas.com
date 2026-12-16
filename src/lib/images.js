@@ -11,6 +11,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 
 export const SIZED_DIR = 'images/sized';
+export const STILLS_DIR = 'images/stills';
 const WIDTH_LADDER = [400, 600, 800, 1200, 1600];
 const MIN_SOURCE_WIDTH = 200;
 const MIN_SOURCE_BYTES = 20_000;
@@ -53,7 +54,7 @@ export function getSizedImage(relPath) {
 
 export function createSizedImagesMiddleware(base) {
   const basePrefix = normalizeBasePrefix(base);
-  const prefix = `${basePrefix}${SIZED_DIR}/`;
+  const prefixes = [`${basePrefix}${SIZED_DIR}/`, `${basePrefix}${STILLS_DIR}/`];
   return (req, res, next) => {
     if (req.method && req.method !== 'GET' && req.method !== 'HEAD') return next();
     const rawUrl = req.originalUrl || req.url || '';
@@ -63,7 +64,7 @@ export function createSizedImagesMiddleware(base) {
     } catch {
       return next();
     }
-    if (!cleanUrl.startsWith(prefix)) return next();
+    if (!prefixes.some((prefix) => cleanUrl.startsWith(prefix))) return next();
     const rel = cleanUrl.slice(basePrefix.length);
     const entry = getSizedImage(rel);
     if (!entry) return next();
@@ -325,4 +326,52 @@ export async function pictureSources({ src, crop1440, phone, fit, box, url }) {
     }),
   ]);
   return [...phoneSources, ...midSources];
+}
+
+// Extracts a static frame-0 JPEG for an animated GIF at build/dev time so
+// prefers-reduced-motion: reduce and the manual pause control freeze motion
+// without touching public/images/ or images/manifest.json.
+export async function animatedGifStill(src, mediaKey = null) {
+  const resolved = resolvePublicImage(src);
+  if (!resolved) return null;
+  const ext = path.extname(resolved.normalized).toLowerCase();
+  if (ext !== '.gif') return null;
+
+  const store = getStore();
+  const keyStem = String(mediaKey || '')
+    .replace(/~mv2\.[a-z0-9]+$/i, '')
+    .replace(/[^a-z0-9_-]/gi, '')
+    .toLowerCase();
+  const fallbackStem = path
+    .basename(resolved.normalized, ext)
+    .replace(/[^a-z0-9_-]/gi, '')
+    .toLowerCase();
+  const stem = keyStem || `${fallbackStem}_still`;
+  const relPath = `${STILLS_DIR}/${stem}.jpg`;
+  if (store.pending.has(relPath)) return store.pending.get(relPath);
+
+  const task = (async () => {
+    const meta = await sharp(resolved.fullPath).metadata();
+    if (!meta.width || !meta.height || (meta.pages || 1) <= 1) return null;
+    const { data, info } = await sharp(resolved.fullPath, { page: 0 })
+      .jpeg({ quality: 90, chromaSubsampling: '4:4:4', mozjpeg: true })
+      .toBuffer({ resolveWithObject: true });
+    const entry = {
+      relPath,
+      path: `/${relPath}`,
+      width: info.width,
+      height: info.height,
+      bytes: data.length,
+      mime: 'image/jpeg',
+      buffer: data,
+    };
+    store.emitted.set(relPath, entry);
+    return entry;
+  })().catch((err) => {
+    store.pending.delete(relPath);
+    throw err;
+  });
+
+  store.pending.set(relPath, task);
+  return task;
 }

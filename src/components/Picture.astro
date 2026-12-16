@@ -13,5 +13,5 @@ const sources = await pictureSources({ src, crop1440, phone, fit, box, url });
   {sources.map((s) => (
     <source media={s.media} type={s.type} srcset={s.srcset} sizes={s.sizes} />
   ))}
-  <img src={url(src)} alt={alt || ''} loading="lazy" style={`object-fit:${fit || 'cover'}`} />
+  <img src={url(src)} alt={alt ?? ''} loading="lazy" style={`object-fit:${fit || 'cover'}`} />
 </picture>
