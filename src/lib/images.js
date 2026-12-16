@@ -41,9 +41,38 @@ export function resetSizedImages() {
   store.meta.clear();
 }
 
+export function normalizeBasePrefix(base) {
+  const trimmed = String(base || '/').replace(/^\/+|\/+$/g, '');
+  return trimmed ? `/${trimmed}/` : '/';
+}
+
 export function getSizedImage(relPath) {
   const clean = String(relPath || '').replace(/^\/+/, '');
   return getStore().emitted.get(clean) || null;
+}
+
+export function createSizedImagesMiddleware(base) {
+  const basePrefix = normalizeBasePrefix(base);
+  const prefix = `${basePrefix}${SIZED_DIR}/`;
+  return (req, res, next) => {
+    if (req.method && req.method !== 'GET' && req.method !== 'HEAD') return next();
+    const rawUrl = req.originalUrl || req.url || '';
+    let cleanUrl;
+    try {
+      cleanUrl = decodeURIComponent(rawUrl.split('?')[0]);
+    } catch {
+      return next();
+    }
+    if (!cleanUrl.startsWith(prefix)) return next();
+    const rel = cleanUrl.slice(basePrefix.length);
+    const entry = getSizedImage(rel);
+    if (!entry) return next();
+    res.statusCode = 200;
+    res.setHeader('content-type', entry.mime);
+    res.setHeader('content-length', String(entry.bytes));
+    res.setHeader('cache-control', 'public, max-age=3600');
+    res.end(req.method === 'HEAD' ? undefined : entry.buffer);
+  };
 }
 
 export async function flushSizedImages(outDir) {
@@ -52,11 +81,10 @@ export async function flushSizedImages(outDir) {
     await Promise.all([...store.pending.values()]);
   }
   if (!store.emitted.size) return 0;
-  const targetDir = path.join(outDir, SIZED_DIR);
-  await mkdir(targetDir, { recursive: true });
   let written = 0;
   for (const [relPath, entry] of store.emitted.entries()) {
     const dest = path.join(outDir, relPath);
+    await mkdir(path.dirname(dest), { recursive: true });
     await writeFile(dest, entry.buffer);
     written += 1;
   }
@@ -81,7 +109,9 @@ async function readSourceMeta(crop) {
   const task = (async () => {
     const resolved = resolvePublicImage(crop);
     if (!resolved) return null;
-    const ext = path.extname(resolved.normalized).toLowerCase();
+    const relUnderImages = resolved.normalized.slice('images/'.length);
+    const rawExt = path.extname(relUnderImages);
+    const ext = rawExt.toLowerCase();
     if (ext !== '.png' && ext !== '.jpg' && ext !== '.jpeg') return null;
     const [info, meta] = await Promise.all([
       stat(resolved.fullPath),
@@ -90,24 +120,29 @@ async function readSourceMeta(crop) {
     if (!meta.width || !meta.height) return null;
     if ((meta.pages || 1) > 1) return null;
     if (meta.format !== 'png' && meta.format !== 'jpeg') return null;
+    const rotated = (meta.orientation || 0) >= 5;
     return {
       crop,
       normalized: resolved.normalized,
       fullPath: resolved.fullPath,
-      stem: path.basename(resolved.normalized, ext),
+      stem: relUnderImages.slice(0, relUnderImages.length - rawExt.length),
+      srcExt: ext.slice(1),
       size: info.size,
-      width: meta.width,
-      height: meta.height,
+      width: rotated ? meta.height : meta.width,
+      height: rotated ? meta.width : meta.height,
       format: meta.format,
     };
-  })();
+  })().catch((err) => {
+    store.meta.delete(crop);
+    throw err;
+  });
   store.meta.set(crop, task);
   return task;
 }
 
 function encodeVariant(meta, targetWidth) {
   const store = getStore();
-  const outExt = meta.format === 'png' ? 'webp' : 'jpg';
+  const outExt = meta.format === 'png' ? 'webp' : meta.srcExt;
   const relPath = `${SIZED_DIR}/${meta.stem}-${targetWidth}w.${outExt}`;
   if (store.pending.has(relPath)) return store.pending.get(relPath);
 
@@ -134,7 +169,10 @@ function encodeVariant(meta, targetWidth) {
       buffer: data,
     };
     return entry;
-  })();
+  })().catch((err) => {
+    store.pending.delete(relPath);
+    throw err;
+  });
 
   store.pending.set(relPath, task);
   return task;

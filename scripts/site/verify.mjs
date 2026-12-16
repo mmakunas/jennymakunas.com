@@ -9,13 +9,15 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
 import { sitemapXml } from '../../src/lib/sitemap.js';
+import { createSizedImagesMiddleware, getSizedImage, pictureSources, resetSizedImages } from '../../src/lib/images.js';
+import astroConfig from '../../astro.config.mjs';
 
 const root = process.cwd();
 const dist = path.join(root, 'dist');
 const BASE = (process.env.BASE || '/').replace(/\/?$/, '/');
 const pages = JSON.parse(await readFile(path.join(root, 'src/layout/pages.json'), 'utf8'));
 
-const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.pdf': 'application/pdf', '.xml': 'application/xml' };
+const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.pdf': 'application/pdf', '.xml': 'application/xml' };
 const server = createServer(async (req, res) => {
   const url = decodeURIComponent((req.url || '/').split('?')[0]);
   const rel = url.startsWith(BASE) ? url.slice(BASE.length) : url.replace(/^\//, '');
@@ -1042,8 +1044,8 @@ const browser = await chromium.launch();
     if (data.tiles.length !== 11 || decoded.length !== 11) {
       sizingProblems.push(`${w}@${dpr}x: ${decoded.length}/${data.tiles.length} home tiles decoded`);
     }
-    if (dups.length > 0) {
-      sizingProblems.push(`${w}@${dpr}x: ${dups.length} duplicate image request(s)`);
+    if (dups.length > 0 || imgRequests.size !== data.tiles.length) {
+      sizingProblems.push(`${w}@${dpr}x: ${imgRequests.size} image request(s) for ${data.tiles.length} tiles (${dups.length} duplicate)`);
     }
     const tileWidths = await Promise.all(
       data.tiles.map(async (t) => {
@@ -1105,6 +1107,80 @@ const browser = await chromium.launch();
     }
   }
   check('every emitted srcset derivative exists under the active base and keeps GIF and object-fit:none intact', candidateCount > 0 && candidateProblems.length === 0, `${candidateCount} candidates checked${candidateProblems.length ? ` — ${candidateProblems.slice(0, 3).join('; ')}` : ''}`);
+
+  const guardProblems = [];
+  const passUrl = (p) => `${BASE}${p.replace(/^\/+/, '')}`;
+  resetSizedImages();
+  const traversal = await pictureSources({ src: '/images/../package.json', phone: '/images/missing.png', url: passUrl });
+  if (traversal.length !== 1 || traversal[0].srcset !== passUrl('/images/missing.png')) {
+    guardProblems.push(`traversal/missing returned unexpected sources: ${JSON.stringify(traversal)}`);
+  }
+  const missing = await pictureSources({ src: '/images/does-not-exist.jpg', url: passUrl });
+  if (missing.length !== 0) guardProblems.push(`missing source returned ${missing.length} sources`);
+  const tiny = await pictureSources({ src: '/images/linkedin.png', url: passUrl });
+  if (tiny.length !== 0) guardProblems.push(`tiny icon emitted ${tiny.length} sources`);
+  const noneFit = await pictureSources({ src: '/images/clio-awards-600x309.jpg', fit: 'none', url: passUrl });
+  if (noneFit.length !== 0) guardProblems.push(`fit:none emitted ${noneFit.length} sources`);
+  const animGif = await pictureSources({ src: '/images/anna-wintour-how-to-be-a-boss-1-9.gif', url: passUrl });
+  if (animGif.length !== 0) guardProblems.push(`animated GIF emitted ${animGif.length} sources`);
+
+  const pngOut = await pictureSources({
+    src: '/images/now-you.png',
+    phone: null,
+    box: { phone: { w: 320, h: 180 }, tablet: { w: 983, h: 550 }, desktop: { rect: { w: 983, h: 550 }, wide: { w: 1440, h: 800 } } },
+    url: passUrl,
+  });
+  const webpCandidates = pngOut.filter((s) => s.type === 'image/webp').flatMap((s) => s.srcset.split(',').map((e) => e.trim().split(/\s+/)[0]));
+  const sampleRel = webpCandidates[0]?.startsWith(BASE) ? webpCandidates[0].slice(BASE.length) : '';
+  if (!sampleRel || !getSizedImage(sampleRel)) {
+    guardProblems.push('PNG sample did not emit an in-memory WebP derivative');
+  }
+
+  const runMw = (mw, req) => {
+    let nextCalled = false;
+    const headers = {};
+    let body;
+    const res = {
+      statusCode: 0,
+      setHeader(k, v) { headers[k.toLowerCase()] = v; },
+      end(chunk) { body = chunk; },
+    };
+    mw(req, res, () => { nextCalled = true; });
+    return { nextCalled, statusCode: res.statusCode, headers, body };
+  };
+
+  const previewMw = createSizedImagesMiddleware('/jennymakunas.com/');
+  const strippedHit = runMw(previewMw, {
+    method: 'GET',
+    originalUrl: `/jennymakunas.com/${sampleRel}?v=1`,
+    url: `/${sampleRel}?v=1`,
+  });
+  if (strippedHit.nextCalled || strippedHit.statusCode !== 200 || strippedHit.headers['content-type'] !== 'image/webp' || !Buffer.isBuffer(strippedHit.body)) {
+    guardProblems.push(`preview dev middleware failed on base-stripped req.url (status=${strippedHit.statusCode}, next=${strippedHit.nextCalled})`);
+  }
+  const bareBaseMw = createSizedImagesMiddleware('jennymakunas.com');
+  const bareHit = runMw(bareBaseMw, { method: 'HEAD', originalUrl: `/jennymakunas.com/${sampleRel}`, url: `/${sampleRel}` });
+  if (bareHit.nextCalled || bareHit.statusCode !== 200 || bareHit.body !== undefined) {
+    guardProblems.push(`bare-base HEAD middleware failed (status=${bareHit.statusCode}, next=${bareHit.nextCalled})`);
+  }
+  const skippedBase = runMw(previewMw, { method: 'GET', originalUrl: `/${sampleRel}`, url: `/${sampleRel}` });
+  if (!skippedBase.nextCalled) guardProblems.push('preview dev middleware served base-skipping path');
+  const cacheMiss = runMw(previewMw, { method: 'GET', originalUrl: '/jennymakunas.com/images/sized/missing-400w.webp', url: '/images/sized/missing-400w.webp' });
+  if (!cacheMiss.nextCalled) guardProblems.push('preview dev middleware did not fall through on cache miss');
+  const badUri = runMw(previewMw, { method: 'GET', originalUrl: '/jennymakunas.com/images/sized/%E0%A4%A', url: '/images/sized/%E0%A4%A' });
+  if (!badUri.nextCalled) guardProblems.push('preview dev middleware did not ignore malformed URI');
+
+  const integration = (astroConfig.integrations || []).find((i) => i?.name === 'jennymakunas-sized-images');
+  const registered = [];
+  integration?.hooks?.['astro:server:setup']?.({ server: { middlewares: { use: (fn) => registered.push(fn) } } });
+  const hookHit = registered.length === 1
+    ? runMw(registered[0], { method: 'GET', originalUrl: `${BASE}${sampleRel}`, url: `/${sampleRel}` })
+    : null;
+  if (!hookHit || hookHit.nextCalled || hookHit.statusCode !== 200) {
+    guardProblems.push('astro.config.mjs astro:server:setup hook did not serve emitted image');
+  }
+  resetSizedImages();
+  check('sized-image guards and astro dev middleware handle negative paths, base prefixes, and malformed URIs', guardProblems.length === 0, guardProblems.slice(0, 3).join('; '));
 }
 
 await browser.close();
