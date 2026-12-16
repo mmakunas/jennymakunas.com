@@ -9,7 +9,9 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
 import { sitemapXml } from '../../src/lib/sitemap.js';
-import { createSizedImagesMiddleware, getSizedImage, pictureSources, resetSizedImages } from '../../src/lib/images.js';
+import { animatedGifStill, createSizedImagesMiddleware, getSizedImage, pictureSources, resetSizedImages } from '../../src/lib/images.js';
+import { isFilenameAlt, mediaMeta } from '../../src/lib/media-meta.js';
+import { composePage } from '../../src/lib/site.js';
 import astroConfig from '../../astro.config.mjs';
 
 const root = process.cwd();
@@ -1181,6 +1183,327 @@ const browser = await chromium.launch();
   }
   resetSizedImages();
   check('sized-image guards and astro dev middleware handle negative paths, base prefixes, and malformed URIs', guardProblems.length === 0, guardProblems.slice(0, 3).join('; '));
+}
+
+// 16. Headings, reviewed media names, local WebVTT captions, motion pause /
+// prefers-reduced-motion, and keyboard focus + recovery for films and facade.
+{
+  // 16a. Heading outline on all 15 routes: exactly one <h1>, zero skipped levels.
+  const headingProblems = [];
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  for (const p of pages) {
+    await page.goto(`${local}${p.path.replace(/^\//, '')}`, { waitUntil: 'domcontentloaded' });
+    const heads = await page.evaluate(() =>
+      [...document.querySelectorAll('h1, h2, h3, h4, h5, h6')].map((el) => ({
+        level: Number(el.tagName.slice(1)),
+        text: (el.textContent || '').replace(/\s+/g, ' ').trim(),
+        srOnly: el.classList.contains('sr-only'),
+      })),
+    );
+    const h1s = heads.filter((h) => h.level === 1);
+    if (h1s.length !== 1 || !h1s[0].text) {
+      headingProblems.push(`${p.slug}: found ${h1s.length} h1(s)`);
+    }
+    let prev = 0;
+    for (const h of heads) {
+      if (prev > 0 && h.level > prev + 1) {
+        headingProblems.push(`${p.slug}: skipped heading h${prev} -> h${h.level}`);
+      }
+      prev = h.level;
+    }
+    if (p.slug === 'thoughts' && heads.length !== 1) {
+      headingProblems.push(`thoughts: expected 1 heading, got ${heads.length}`);
+    }
+    if (p.slug === 'hot-mess-creative-collective' && (heads.length !== 4 || !heads[0]?.srOnly || heads[0]?.text !== 'Hot Mess: Creative Collective')) {
+      headingProblems.push(`hot-mess: unexpected outline ${JSON.stringify(heads)}`);
+    }
+    if (p.slug === 'contact-8' || p.slug === 'contact') {
+      if (h1s[0]?.text !== "Let's Chat") headingProblems.push(`contact: h1=${h1s[0]?.text}`);
+    }
+  }
+  check('all 15 pages expose one <h1> with no skipped heading levels', headingProblems.length === 0, headingProblems.slice(0, 3).join('; '));
+
+  // 16b. Reviewed media metadata coverage + linked image names + approved alts.
+  const metaProblems = [];
+  const seenImgKeys = new Set();
+  const seenVidKeys = new Set();
+  for (const p of pages) {
+    const composed = composePage(p.slug);
+    if (p.slug === 'home') {
+      if (composed.tiles.length !== 11 || composed.tiles.some((t) => !t.alt || isFilenameAlt(t.alt))) {
+        metaProblems.push('home: work tiles missing clean accessible names');
+      }
+    }
+    for (const b of composed.blocks) {
+      if (b.kind === 'image' && b.src) {
+        if (b.href) {
+          if (!b.alt || isFilenameAlt(b.alt)) metaProblems.push(`${p.slug}: linked image ${b.src} has bad alt "${b.alt}"`);
+        } else {
+          if (b.mediaKey) seenImgKeys.add(b.mediaKey);
+          if (b.metaStatus === 'unmapped') metaProblems.push(`${p.slug}: unmapped image ${b.src} (${b.mediaKey})`);
+          if (b.metaStatus === 'approved' && !b.decorative && (!b.alt || isFilenameAlt(b.alt))) {
+            metaProblems.push(`${p.slug}: approved informative image ${b.src} has bad alt "${b.alt}"`);
+          }
+          if (b.metaStatus === 'approved' && b.decorative && b.alt !== '') {
+            metaProblems.push(`${p.slug}: decorative image ${b.src} has non-empty alt "${b.alt}"`);
+          }
+        }
+      }
+      if (b.content?.type === 'video') {
+        if (b.content.mediaKey) seenVidKeys.add(b.content.mediaKey);
+        if (b.content.captionsStatus === 'unmapped') metaProblems.push(`${p.slug}: unmapped video ${b.content.src}`);
+      }
+    }
+  }
+  const unusedImgs = Object.keys(mediaMeta.images || {}).filter((k) => !seenImgKeys.has(k));
+  const unusedVids = Object.keys(mediaMeta.videos || {}).filter((k) => !seenVidKeys.has(k));
+  if (unusedImgs.length) metaProblems.push(`unused image meta keys: ${unusedImgs.slice(0, 2).join(', ')}`);
+  if (unusedVids.length) metaProblems.push(`unused video meta keys: ${unusedVids.slice(0, 2).join(', ')}`);
+  check('media-meta maps all 62 case-study images and 9 videos while keeping linked names intact', metaProblems.length === 0, metaProblems.slice(0, 3).join('; '));
+
+  // 16c. Local WebVTT captions: 7 tracks under BASE, text/vtt HTTP 200, parsed cues.
+  const captionProblems = [];
+  let captionTracks = 0;
+  const vttPages = pages.filter((p) =>
+    composePage(p.slug).blocks.some((b) => b.content?.type === 'video' && b.content.captions),
+  );
+  for (const p of vttPages) {
+    await page.goto(`${local}${p.path.replace(/^\//, '')}`, { waitUntil: 'domcontentloaded' });
+    const tracks = await page.evaluate(async () => {
+      const vids = [...document.querySelectorAll('video')];
+      const out = [];
+      for (const v of vids) {
+        const el = v.querySelector('track[kind="captions"]');
+        if (!el) continue;
+        const tr = v.textTracks[0];
+        const waitCues = () => new Promise((resolve) => {
+          if (tr?.cues?.length) return resolve();
+          const t = setTimeout(resolve, 1500);
+          tr?.addEventListener('cuechange', () => { clearTimeout(t); resolve(); }, { once: true });
+        });
+        await waitCues();
+        out.push({
+          src: el.getAttribute('src') || '',
+          srclang: el.getAttribute('srclang') || '',
+          label: el.getAttribute('label') || '',
+          mode: tr?.mode || '',
+          cues: tr?.cues?.length || 0,
+          videoLabel: v.getAttribute('aria-label') || '',
+        });
+      }
+      return out;
+    });
+    for (const t of tracks) {
+      captionTracks += 1;
+      if (!t.src.startsWith(BASE)) captionProblems.push(`${p.slug}: track ${t.src} skips base ${BASE}`);
+      if (t.srclang !== 'en' || !t.label || !t.videoLabel) captionProblems.push(`${p.slug}: incomplete track/video attrs`);
+      if (t.mode !== 'showing' || t.cues <= 0) captionProblems.push(`${p.slug}: track mode=${t.mode} cues=${t.cues}`);
+      const res = await fetch(`http://127.0.0.1:${server.address().port}${t.src}`);
+      const ct = res.headers.get('content-type') || '';
+      const body = await res.text();
+      if (res.status !== 200 || !ct.includes('text/vtt') || !body.startsWith('WEBVTT')) {
+        captionProblems.push(`${p.slug}: bad vtt response ${res.status} ${ct}`);
+      }
+    }
+  }
+  check('seven spoken-word films serve local text/vtt captions with parsed cues under the active base', captionTracks === 7 && captionProblems.length === 0, `${captionTracks} tracks${captionProblems.length ? ` — ${captionProblems.slice(0, 3).join('; ')}` : ''}`);
+
+  // 16d. Keyboard activation, focus transfer, and error recovery on .filmtitle and .facade.
+  // Playwright's bundled Chromium omits proprietary H.264, so supply a minimal
+  // VP8 WebM frame on happy-path/retry playback while still aborting for errors.
+  const kbProblems = [];
+  const PLAYABLE_WEBM = Buffer.from(
+    'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwH/////////EU2bdKtNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHNTbuMU6uEElTDZ1OsggET7AEAAAAAAABoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmpyrXsYMPQkBNgI1MYXZmNjAuMTYuMTAwV0GNTGF2ZjYwLjE2LjEwMBZUrmvBrgEAAAAAAAA414EBc8WI+jeyac+0KmScgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QCYloA4ImwgRC6gRCagQISVMNn2HNzoGPAgGfImkWjh0VOQ09ERVJEh41MYXZmNjAuMTYuMTAwc3OyY8CLY8WI+jeyac+0KmRnyKFFo4dFTkNPREVSRIeUTGF2YzYwLjMxLjEwMiBsaWJ2cHgfQ7Z11ueBAKOjgQAAgBACAJ0BKhAAEAAARwiFhYiFhIgCAgAMDWAA/v+rUICjlYEAKACxAQABEBAAGAAYWC/0AAgAAKOVgQBQALEBAAEQEAAYABhYL/QACAAA',
+    'base64',
+  );
+  let abortMp4 = false;
+  await page.route('**/*.mp4', (r) =>
+    abortMp4
+      ? r.abort('failed')
+      : r.fulfill({ status: 200, contentType: 'video/webm', body: PLAYABLE_WEBM }),
+  );
+  await page.goto(`${local}now-you-brand-campaign/`, { waitUntil: 'domcontentloaded' });
+  await page.locator('.filmtitle').scrollIntoViewIfNeeded();
+  await page.locator('.filmtitle').focus();
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(150);
+  const filmKb = await page.evaluate(() => {
+    const v = document.querySelector('video');
+    return {
+      controls: !!v?.controls,
+      removed: !document.querySelector('.filmtitle'),
+      focusedVideo: document.activeElement === v,
+      hasError: !!document.querySelector('.video-error'),
+    };
+  });
+  if (!filmKb.controls || !filmKb.removed || !filmKb.focusedVideo || filmKb.hasError) {
+    kbProblems.push(`filmtitle Enter failed: ${JSON.stringify(filmKb)}`);
+  }
+
+  abortMp4 = true;
+  await page.goto(`${local}now-you-brand-campaign/`, { waitUntil: 'domcontentloaded' });
+  await page.locator('.filmtitle').scrollIntoViewIfNeeded();
+  await page.locator('.filmtitle').focus();
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.video-error .video-retry', { timeout: 5000 });
+  const errUi = await page.evaluate(() => ({
+    role: document.querySelector('.video-error')?.getAttribute('role'),
+    focusedRetry: document.activeElement?.classList.contains('video-retry'),
+  }));
+  if (errUi.role !== 'alert' || !errUi.focusedRetry) {
+    kbProblems.push(`video error recovery UI wrong: ${JSON.stringify(errUi)}`);
+  }
+  abortMp4 = false;
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(200);
+  const afterRetry = await page.evaluate(() => ({
+    cleared: !document.querySelector('.video-error'),
+    focusedVideo: document.activeElement?.tagName === 'VIDEO',
+  }));
+  if (!afterRetry.cleared || !afterRetry.focusedVideo) {
+    kbProblems.push(`video retry recovery failed: ${JSON.stringify(afterRetry)}`);
+  }
+  await page.unroute('**/*.mp4');
+
+  const ytReqs = [];
+  await page.route('**/*youtube*', (r) => {
+    ytReqs.push(r.request().url());
+    r.fulfill({ status: 200, contentType: 'text/html', body: '<html></html>' });
+  });
+  await page.goto(`${local}animaniacs-x-masterclass/`, { waitUntil: 'domcontentloaded' });
+  if (ytReqs.length !== 0) kbProblems.push(`facade leaked ${ytReqs.length} pre-activation YouTube request(s)`);
+  await page.locator('.facade').scrollIntoViewIfNeeded();
+  await page.locator('.facade').focus();
+  await page.keyboard.press('Space');
+  await page.waitForSelector('iframe.embed', { timeout: 5000 });
+  const facKb = await page.evaluate(() => ({
+    src: document.querySelector('iframe.embed')?.src || '',
+    title: document.querySelector('iframe.embed')?.title || '',
+    activeTag: document.activeElement?.tagName || '',
+  }));
+  if (!facKb.src.startsWith('https://www.youtube-nocookie.com/embed/') || !facKb.title || (facKb.activeTag !== 'IFRAME' && facKb.activeTag !== 'DIV')) {
+    kbProblems.push(`facade Space failed: ${JSON.stringify(facKb)}`);
+  }
+  await ctx.close();
+  check('film stills and trailer facade activate by keyboard, transfer focus, and recover from media errors', kbProblems.length === 0, kbProblems.slice(0, 3).join('; '));
+
+  // 16e. Anna Wintour loop video & animated GIF: keyboard pause, resize persistence,
+  // prefers-reduced-motion: reduce (JS on & off), and build/dev GIF still guard.
+  const motionProblems = [];
+  {
+    const cNorm = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'no-preference' });
+    const p = await cNorm.newPage();
+    await p.goto(`${local}anna-wintour-how-to-be-a-boss-1/`, { waitUntil: 'domcontentloaded' });
+    await p.waitForTimeout(150);
+    const before = await p.evaluate(() => {
+      const vb = document.querySelector('[data-motion-kind="video"]');
+      const gb = document.querySelector('[data-motion-kind="gif"]');
+      const v = vb?.querySelector('video');
+      const gs = gb?.querySelector('.motion-still');
+      return {
+        hasBoxes: Boolean(vb && gb && v && gs),
+        vControls: v?.hasAttribute('controls'),
+        vAutoplayAttr: v?.hasAttribute('autoplay'),
+        gStillSrc: gs?.getAttribute('src') || '',
+        gStillHidden: gs ? getComputedStyle(gs).display === 'none' : false,
+        vBtnLabel: vb?.querySelector('.motion-toggle')?.getAttribute('aria-label') || '',
+        gBtnLabel: gb?.querySelector('.motion-toggle')?.getAttribute('aria-label') || '',
+      };
+    });
+    if (!before.hasBoxes || before.vControls || before.vAutoplayAttr || !before.gStillHidden || !before.gStillSrc.startsWith(`${BASE}images/stills/`)) {
+      motionProblems.push(`normal init wrong: ${JSON.stringify(before)}`);
+    }
+    await p.locator('[data-motion-kind="gif"] .motion-toggle').scrollIntoViewIfNeeded();
+    await p.locator('[data-motion-kind="gif"] .motion-toggle').focus();
+    await p.keyboard.press('Enter');
+    await p.locator('[data-motion-kind="video"] .motion-toggle').scrollIntoViewIfNeeded();
+    await p.locator('[data-motion-kind="video"] .motion-toggle').focus();
+    // Ensure video is paused regardless of codec availability, then verify pause persists across resizes.
+    const vStateBefore = await p.getAttribute('[data-motion-kind="video"]', 'data-motion-paused');
+    if (vStateBefore !== 'true') await p.keyboard.press('Space');
+    await p.setViewportSize({ width: 820, height: 900 });
+    await p.waitForTimeout(80);
+    await p.setViewportSize({ width: 390, height: 844 });
+    await p.waitForTimeout(120);
+    const afterResize = await p.evaluate(() => {
+      const vb = document.querySelector('[data-motion-kind="video"]');
+      const gb = document.querySelector('[data-motion-kind="gif"]');
+      const v = vb.querySelector('video');
+      const gs = gb.querySelector('.motion-still');
+      return {
+        vPaused: v.paused && vb.dataset.motionPaused === 'true',
+        vLabel: vb.querySelector('.motion-toggle').getAttribute('aria-label'),
+        gPaused: gb.dataset.motionPaused === 'true' && getComputedStyle(gs).display === 'block',
+        gStillDecoded: gs.complete && gs.naturalWidth > 0,
+        gLabel: gb.querySelector('.motion-toggle').getAttribute('aria-label'),
+      };
+    });
+    if (!afterResize.vPaused || !afterResize.gPaused || !afterResize.gStillDecoded || !afterResize.vLabel.startsWith('Play video:') || !afterResize.gLabel.startsWith('Play animation:')) {
+      motionProblems.push(`pause/resize failed: ${JSON.stringify(afterResize)}`);
+    }
+    await cNorm.close();
+  }
+  {
+    const cRed = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+    const p = await cRed.newPage();
+    await p.goto(`${local}anna-wintour-how-to-be-a-boss-1/`, { waitUntil: 'domcontentloaded' });
+    await p.waitForTimeout(150);
+    const red = await p.evaluate(() => {
+      const vb = document.querySelector('[data-motion-kind="video"]');
+      const gb = document.querySelector('[data-motion-kind="gif"]');
+      const v = vb.querySelector('video');
+      const gs = gb.querySelector('.motion-still');
+      return {
+        vPaused: v.paused && v.currentTime === 0 && vb.dataset.motionPaused === 'true',
+        gStill: gb.dataset.motionPaused === 'true' && getComputedStyle(gs).display === 'block',
+      };
+    });
+    if (!red.vPaused || !red.gStill) motionProblems.push(`reduced-motion init failed: ${JSON.stringify(red)}`);
+    // Opt-in Play on GIF under reduced motion
+    await p.locator('[data-motion-kind="gif"] .motion-toggle').click();
+    const optIn = await p.evaluate(() => {
+      const gb = document.querySelector('[data-motion-kind="gif"]');
+      return gb.dataset.motionPaused === 'false' && getComputedStyle(gb.querySelector('.motion-still')).display === 'none';
+    });
+    if (!optIn) motionProblems.push('reduced-motion GIF opt-in Play did not resume animation');
+    await cRed.close();
+  }
+  {
+    const cNoJs = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', javaScriptEnabled: false });
+    const p = await cNoJs.newPage();
+    await p.goto(`${local}anna-wintour-how-to-be-a-boss-1/`, { waitUntil: 'domcontentloaded' });
+    const noJs = await p.evaluate(() => ({
+      vPaused: document.querySelector('[data-motion-kind="video"] video').paused,
+      gStill: getComputedStyle(document.querySelector('[data-motion-kind="gif"] .motion-still')).display === 'block',
+    }));
+    if (!noJs.vPaused || !noJs.gStill) motionProblems.push(`reduced-motion no-JS failed: ${JSON.stringify(noJs)}`);
+    await cNoJs.close();
+  }
+  {
+    resetSizedImages();
+    const stillEntry = await animatedGifStill('/images/anna-wintour-how-to-be-a-boss-1-9.gif', 'a8ae1a_dae958e1121149cba85d96afd94e06a3~mv2.gif');
+    const nonGif = await animatedGifStill('/images/now-you.png');
+    const badPath = await animatedGifStill('/images/../package.json');
+    if (!stillEntry || !getSizedImage(stillEntry.relPath) || nonGif !== null || badPath !== null) {
+      motionProblems.push('animatedGifStill guard failed');
+    } else {
+      const mw = createSizedImagesMiddleware(BASE);
+      let nextCalled = false;
+      let statusCode = 0;
+      const headers = {};
+      mw(
+        { method: 'HEAD', originalUrl: `${BASE}${stillEntry.relPath}`, url: `/${stillEntry.relPath}` },
+        { setHeader(k, v) { headers[k.toLowerCase()] = v; }, end() {}, set statusCode(v) { statusCode = v; }, get statusCode() { return statusCode; } },
+        () => { nextCalled = true; },
+      );
+      if (nextCalled || statusCode !== 200 || headers['content-type'] !== 'image/jpeg') {
+        motionProblems.push(`dev middleware still HEAD failed: status=${statusCode} next=${nextCalled}`);
+      }
+    }
+    resetSizedImages();
+  }
+  check('Anna Wintour loop and animated GIF support keyboard pause, resize persistence, and prefers-reduced-motion', motionProblems.length === 0, motionProblems.slice(0, 3).join('; '));
 }
 
 await browser.close();
