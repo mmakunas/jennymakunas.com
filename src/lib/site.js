@@ -885,8 +885,8 @@ export function composePage(slug) {
         ? linkPhonesInHtml(b.html)
         : b.html;
     const semanticTag =
-      b.kind === 'text' && !b.list && !b.empty && !b.continuation
-        ? (b.content?.tag || b.tag || 'p')
+      b.kind === 'text' && !b.list
+        ? (b.empty || b.continuation ? 'p' : (b.content?.tag || b.tag || 'p'))
         : b.tag;
     const box =
       b.kind === 'image'

@@ -10,7 +10,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { sitemapXml } from '../../src/lib/sitemap.js';
 import { animatedGifStill, createSizedImagesMiddleware, getSizedImage, pictureSources, resetSizedImages } from '../../src/lib/images.js';
-import { isFilenameAlt, mediaMeta } from '../../src/lib/media-meta.js';
+import { isFilenameAlt, mediaMeta, resolveImageMeta, resolveVideoMeta } from '../../src/lib/media-meta.js';
 import { composePage } from '../../src/lib/site.js';
 import astroConfig from '../../astro.config.mjs';
 
@@ -1274,6 +1274,14 @@ const browser = await chromium.launch();
   const unusedVids = Object.keys(mediaMeta.videos || {}).filter((k) => !seenVidKeys.has(k));
   if (unusedImgs.length) metaProblems.push(`unused image meta keys: ${unusedImgs.slice(0, 2).join(', ')}`);
   if (unusedVids.length) metaProblems.push(`unused video meta keys: ${unusedVids.slice(0, 2).join(', ')}`);
+  const unmappedImg = resolveImageMeta('nonexistent_key', 'Fallback');
+  const unmappedVid = resolveVideoMeta('/videos/missing.mp4', 'Fallback');
+  if (unmappedImg.status !== 'unmapped' || unmappedImg.alt !== 'Fallback' || unmappedVid.captionsStatus !== 'unmapped' || unmappedVid.label !== 'Fallback') {
+    metaProblems.push('media-meta unmapped fallback failed');
+  }
+  if (!isFilenameAlt('Screen Shot 2024-01-01.png') || !isFilenameAlt('IMG_1234') || isFilenameAlt('Clio Awards')) {
+    metaProblems.push('isFilenameAlt classification failed');
+  }
   check('all 62 case-study images and 9 videos are approved in media-meta with zero filename alts', metaProblems.length === 0, metaProblems.slice(0, 3).join('; '));
 
   // 16c. Local WebVTT captions: all 8 audio films under BASE, text/vtt HTTP 200, parsed cues.
@@ -1291,12 +1299,14 @@ const browser = await chromium.launch();
         const el = v.querySelector('track[kind="captions"]');
         if (!el) continue;
         const tr = v.textTracks[0];
-        const waitCues = () => new Promise((resolve) => {
-          if (tr?.cues?.length) return resolve();
-          const t = setTimeout(resolve, 1500);
-          tr?.addEventListener('cuechange', () => { clearTimeout(t); resolve(); }, { once: true });
+        const waitTrack = () => new Promise((resolve) => {
+          if (el.readyState === 2 || el.readyState === 3 || tr?.cues?.length) return resolve();
+          const t = setTimeout(resolve, 2000);
+          const done = () => { clearTimeout(t); resolve(); };
+          el.addEventListener('load', done, { once: true });
+          el.addEventListener('error', done, { once: true });
         });
-        await waitCues();
+        await waitTrack();
         out.push({
           src: el.getAttribute('src') || '',
           srclang: el.getAttribute('srclang') || '',
@@ -1368,18 +1378,21 @@ const browser = await chromium.launch();
   const errUi = await page.evaluate(() => ({
     role: document.querySelector('.video-error')?.getAttribute('role'),
     focusedRetry: document.activeElement?.classList.contains('video-retry'),
+    videoInert: !!document.querySelector('video')?.inert,
+    font: getComputedStyle(document.querySelector('.video-error')).fontFamily,
   }));
-  if (errUi.role !== 'alert' || !errUi.focusedRetry) {
+  if (errUi.role !== 'alert' || !errUi.focusedRetry || !errUi.videoInert || !errUi.font.includes('Jost')) {
     kbProblems.push(`video error recovery UI wrong: ${JSON.stringify(errUi)}`);
   }
   abortMp4 = false;
   await page.keyboard.press('Enter');
-  await page.waitForTimeout(200);
+  await page.waitForFunction(() => !document.querySelector('.video-error') && !document.querySelector('video')?.inert, { timeout: 5000 });
   const afterRetry = await page.evaluate(() => ({
     cleared: !document.querySelector('.video-error'),
     focusedVideo: document.activeElement?.tagName === 'VIDEO',
+    notInert: !document.querySelector('video')?.inert,
   }));
-  if (!afterRetry.cleared || !afterRetry.focusedVideo) {
+  if (!afterRetry.cleared || !afterRetry.focusedVideo || !afterRetry.notInert) {
     kbProblems.push(`video retry recovery failed: ${JSON.stringify(afterRetry)}`);
   }
   await page.unroute('**/*.mp4');
@@ -1412,8 +1425,13 @@ const browser = await chromium.launch();
   {
     const cNorm = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'no-preference' });
     const p = await cNorm.newPage();
+    await p.route('**/*.mp4', (r) => r.fulfill({ status: 200, contentType: 'video/webm', body: PLAYABLE_WEBM }));
     await p.goto(`${local}anna-wintour-how-to-be-a-boss-1/`, { waitUntil: 'domcontentloaded' });
-    await p.waitForTimeout(150);
+    await p.waitForFunction(() => {
+      const vb = document.querySelector('[data-motion-kind="video"]');
+      const v = vb?.querySelector('video');
+      return vb?.dataset.motionPaused === 'false' && v && !v.paused;
+    }, { timeout: 5000 });
     const before = await p.evaluate(() => {
       const vb = document.querySelector('[data-motion-kind="video"]');
       const gb = document.querySelector('[data-motion-kind="gif"]');
@@ -1425,11 +1443,11 @@ const browser = await chromium.launch();
         vAutoplayAttr: v?.hasAttribute('autoplay'),
         gStillSrc: gs?.getAttribute('src') || '',
         gStillHidden: gs ? getComputedStyle(gs).display === 'none' : false,
-        vBtnLabel: vb?.querySelector('.motion-toggle')?.getAttribute('aria-label') || '',
-        gBtnLabel: gb?.querySelector('.motion-toggle')?.getAttribute('aria-label') || '',
+        vBtnVisible: !vb?.querySelector('.motion-toggle')?.hidden,
+        gBtnVisible: !gb?.querySelector('.motion-toggle')?.hidden,
       };
     });
-    if (!before.hasBoxes || before.vControls || before.vAutoplayAttr || !before.gStillHidden || !before.gStillSrc.startsWith(`${BASE}images/stills/`)) {
+    if (!before.hasBoxes || before.vControls || before.vAutoplayAttr || !before.gStillHidden || !before.vBtnVisible || !before.gBtnVisible || !before.gStillSrc.startsWith(`${BASE}images/stills/`)) {
       motionProblems.push(`normal init wrong: ${JSON.stringify(before)}`);
     }
     await p.locator('[data-motion-kind="gif"] .motion-toggle').scrollIntoViewIfNeeded();
@@ -1437,13 +1455,14 @@ const browser = await chromium.launch();
     await p.keyboard.press('Enter');
     await p.locator('[data-motion-kind="video"] .motion-toggle').scrollIntoViewIfNeeded();
     await p.locator('[data-motion-kind="video"] .motion-toggle').focus();
-    // Ensure video is paused regardless of codec availability, then verify pause persists across resizes.
-    const vStateBefore = await p.getAttribute('[data-motion-kind="video"]', 'data-motion-paused');
-    if (vStateBefore !== 'true') await p.keyboard.press('Space');
+    await p.keyboard.press('Space');
+    await p.waitForFunction(() => {
+      const vb = document.querySelector('[data-motion-kind="video"]');
+      const gs = document.querySelector('[data-motion-kind="gif"] .motion-still');
+      return vb?.dataset.motionPaused === 'true' && vb?.querySelector('video')?.paused && gs?.complete && gs.naturalWidth > 0;
+    }, { timeout: 5000 });
     await p.setViewportSize({ width: 820, height: 900 });
-    await p.waitForTimeout(80);
     await p.setViewportSize({ width: 390, height: 844 });
-    await p.waitForTimeout(120);
     const afterResize = await p.evaluate(() => {
       const vb = document.querySelector('[data-motion-kind="video"]');
       const gb = document.querySelector('[data-motion-kind="gif"]');
@@ -1465,8 +1484,15 @@ const browser = await chromium.launch();
   {
     const cRed = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
     const p = await cRed.newPage();
+    const gifReqs = [];
+    p.on('request', (req) => { if (req.url().endsWith('.gif')) gifReqs.push(req.url()); });
+    await p.route('**/*.mp4', (r) => r.fulfill({ status: 200, contentType: 'video/webm', body: PLAYABLE_WEBM }));
     await p.goto(`${local}anna-wintour-how-to-be-a-boss-1/`, { waitUntil: 'domcontentloaded' });
-    await p.waitForTimeout(150);
+    await p.locator('[data-motion-kind="gif"]').scrollIntoViewIfNeeded();
+    await p.waitForFunction(() => {
+      const gs = document.querySelector('[data-motion-kind="gif"] .motion-still');
+      return gs?.complete && gs.naturalWidth > 0;
+    }, { timeout: 5000 });
     const red = await p.evaluate(() => {
       const vb = document.querySelector('[data-motion-kind="video"]');
       const gb = document.querySelector('[data-motion-kind="gif"]');
@@ -1474,17 +1500,24 @@ const browser = await chromium.launch();
       const gs = gb.querySelector('.motion-still');
       return {
         vPaused: v.paused && v.currentTime === 0 && vb.dataset.motionPaused === 'true',
-        gStill: gb.dataset.motionPaused === 'true' && getComputedStyle(gs).display === 'block',
+        gStill: gb.dataset.motionPaused === 'true' && getComputedStyle(gs).display === 'block' && getComputedStyle(gb.querySelector('picture')).display === 'none',
       };
     });
-    if (!red.vPaused || !red.gStill) motionProblems.push(`reduced-motion init failed: ${JSON.stringify(red)}`);
-    // Opt-in Play on GIF under reduced motion
+    if (!red.vPaused || !red.gStill || gifReqs.length !== 0) {
+      motionProblems.push(`reduced-motion init failed: ${JSON.stringify({ ...red, gifReqs: gifReqs.length })}`);
+    }
+    // Opt-in Play on both video and GIF under reduced motion
+    await p.locator('[data-motion-kind="video"] .motion-toggle').scrollIntoViewIfNeeded();
+    await p.locator('[data-motion-kind="video"] .motion-toggle').click();
+    await p.waitForFunction(() => document.querySelector('[data-motion-kind="video"]')?.dataset.motionPaused === 'false', { timeout: 5000 });
+    await p.locator('[data-motion-kind="gif"] .motion-toggle').scrollIntoViewIfNeeded();
     await p.locator('[data-motion-kind="gif"] .motion-toggle').click();
     const optIn = await p.evaluate(() => {
+      const vb = document.querySelector('[data-motion-kind="video"]');
       const gb = document.querySelector('[data-motion-kind="gif"]');
-      return gb.dataset.motionPaused === 'false' && getComputedStyle(gb.querySelector('.motion-still')).display === 'none';
+      return !vb.querySelector('video').paused && gb.dataset.motionPaused === 'false' && getComputedStyle(gb.querySelector('.motion-still')).display === 'none';
     });
-    if (!optIn) motionProblems.push('reduced-motion GIF opt-in Play did not resume animation');
+    if (!optIn) motionProblems.push('reduced-motion opt-in Play did not resume video and GIF');
     await cRed.close();
   }
   {
@@ -1494,8 +1527,12 @@ const browser = await chromium.launch();
     const noJs = await p.evaluate(() => ({
       vPaused: document.querySelector('[data-motion-kind="video"] video').paused,
       gStill: getComputedStyle(document.querySelector('[data-motion-kind="gif"] .motion-still')).display === 'block',
+      gPicHidden: getComputedStyle(document.querySelector('[data-motion-kind="gif"] picture')).display === 'none',
+      togglesHidden: [...document.querySelectorAll('.motion-toggle')].every((b) => getComputedStyle(b).display === 'none'),
     }));
-    if (!noJs.vPaused || !noJs.gStill) motionProblems.push(`reduced-motion no-JS failed: ${JSON.stringify(noJs)}`);
+    if (!noJs.vPaused || !noJs.gStill || !noJs.gPicHidden || !noJs.togglesHidden) {
+      motionProblems.push(`reduced-motion no-JS failed: ${JSON.stringify(noJs)}`);
+    }
     await cNoJs.close();
   }
   {

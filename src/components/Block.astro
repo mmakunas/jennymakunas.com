@@ -35,14 +35,14 @@ const videoLabel = film?.videoLabel || film?.title || 'Video';
         <img
           class="motion-still"
           src={url(gifStill.path)}
-          alt=""
-          aria-hidden="true"
+          alt={block.alt ?? ''}
           loading="lazy"
           style={`object-fit:${block.fit || 'cover'}`}
         />
         <button
           class="motion-toggle"
           type="button"
+          hidden
           data-label-pause={`Pause animation: ${motionGifLabel}`}
           data-label-play={`Play animation: ${motionGifLabel}`}
           aria-label={`Pause animation: ${motionGifLabel}`}
@@ -73,6 +73,7 @@ const videoLabel = film?.videoLabel || film?.title || 'Video';
           };
 
           apply(Boolean(mq?.matches));
+          btn.hidden = false;
 
           btn.addEventListener('click', () => {
             const nextPaused = box.dataset.motionPaused !== 'true';
@@ -95,7 +96,7 @@ const videoLabel = film?.videoLabel || film?.title || 'Video';
 )}
 {film && film.autoplay && (
   <>
-    <div class={`${cls} motion-box`} style={block.shared} data-motion-kind="video" data-motion-paused="false">
+    <div class={`${cls} motion-box`} style={block.shared} data-motion-kind="video">
       <video
         class="motion-video"
         src={url(film.src)}
@@ -111,6 +112,7 @@ const videoLabel = film?.videoLabel || film?.title || 'Video';
       <button
         class="motion-toggle"
         type="button"
+        hidden
         data-label-pause={`Pause video: ${videoLabel}`}
         data-label-play={`Play video: ${videoLabel}`}
         aria-label={`Pause video: ${videoLabel}`}
@@ -132,6 +134,7 @@ const videoLabel = film?.videoLabel || film?.title || 'Video';
         const textEl = btn.querySelector('.motion-text');
         const mq = window.matchMedia?.('(prefers-reduced-motion: reduce)');
         let userChoice = null;
+        let playToken = 0;
 
         const setUi = (paused) => {
           box.dataset.motionPaused = paused ? 'true' : 'false';
@@ -140,25 +143,37 @@ const videoLabel = film?.videoLabel || film?.title || 'Video';
         };
 
         const pauseVideo = () => {
+          playToken += 1;
           video.pause();
           setUi(true);
         };
 
         const playVideo = () => {
+          const tok = ++playToken;
+          if (video.error || video.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) {
+            video.load();
+          }
           setUi(false);
           const p = video.play?.();
           if (p && typeof p.then === 'function') {
             p.then(() => {
+              if (tok !== playToken) return;
               if (userChoice === 'paused' || (userChoice === null && mq?.matches)) {
                 video.pause();
                 setUi(true);
+              } else {
+                setUi(video.paused);
               }
             }).catch((err) => {
-              if (err?.name === 'AbortError') return;
+              if (tok !== playToken || err?.name === 'AbortError') return;
               if (video.paused) setUi(true);
             });
           }
         };
+
+        video.addEventListener('play', () => setUi(false));
+        video.addEventListener('pause', () => setUi(true));
+        btn.hidden = false;
 
         if (mq?.matches) {
           pauseVideo();
@@ -226,11 +241,11 @@ const videoLabel = film?.videoLabel || film?.title || 'Video';
       const film = btn?.previousElementSibling;
       if (!btn || !film) return;
       const boxCls = btn.className.replace(/\bfilmtitle\b/, '').trim();
-      const boxStyle = btn.getAttribute('style') || '';
       let activated = false;
       let errWrap = null;
 
       const clearError = () => {
+        film.inert = false;
         if (errWrap) {
           errWrap.remove();
           errWrap = null;
@@ -239,9 +254,9 @@ const videoLabel = film?.videoLabel || film?.title || 'Video';
 
       const showError = () => {
         if (!activated || errWrap) return;
+        film.inert = true;
         errWrap = document.createElement('div');
         errWrap.className = `${boxCls} video-error`;
-        errWrap.setAttribute('style', boxStyle);
         errWrap.setAttribute('role', 'alert');
         const msg = document.createElement('span');
         msg.textContent = 'Video unavailable.';
@@ -286,6 +301,9 @@ const videoLabel = film?.videoLabel || film?.title || 'Video';
         activated = true;
         btn.remove();
         film.controls = true;
+        if (film.error || film.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) {
+          film.load();
+        }
         startPlay();
       });
     })();
