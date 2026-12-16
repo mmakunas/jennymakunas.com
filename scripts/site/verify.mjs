@@ -691,6 +691,201 @@ const browser = await chromium.launch();
   await ctx.close();
 }
 
+// 14. About light foreground color, footer contact color and spacing, and the
+// 17 tappable phone links across all 15 pages on desktop and mobile.
+{
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const lum = (rgb) => {
+    const m = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(rgb || '');
+    if (!m) return null;
+    const ch = [m[1], m[2], m[3]].map((v) => {
+      const s = Number(v) / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+  };
+  const contrast = (fg, bg) => {
+    const l1 = lum(fg);
+    const l2 = lum(bg);
+    if (l1 === null || l2 === null) return 0;
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  };
+
+  const colorProblems = [];
+  const aboutProblems = [];
+  const footerProblems = [];
+  for (const w of [1440, 768, 390]) {
+    const ctx = await browser.newContext({ viewport: { width: w, height: 900 }, deviceScaleFactor: 1 });
+    const page = await ctx.newPage();
+    await page.goto(`${local}about/`, { waitUntil: 'load' });
+    await page.waitForTimeout(120);
+    const about = await page.evaluate(() => {
+      const bg = getComputedStyle(document.body).backgroundColor;
+      const canvas = document.querySelector('.canvas');
+      const runs = [];
+      const walker = document.createTreeWalker(canvas, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!text) continue;
+        const el = node.parentElement;
+        const heading = !!el.closest('h1, h2, h3, h4, h5, h6');
+        runs.push({ text: text.slice(0, 32), tag: el.tagName.toLowerCase(), heading, color: getComputedStyle(el).color });
+      }
+      const list = canvas.querySelector('ul');
+      const headings = [...canvas.querySelectorAll('h1, h2')];
+      const cvHeading = headings.find((h) => h.textContent.trim() === 'C.V.');
+      const cvLink = canvas.querySelector('a[href$="/files/jenny-makunas-cv.pdf"]');
+      const linkedin = canvas.querySelector('a[href*="linkedin.com/in/jennymakunas"]');
+      const mailto = canvas.querySelector('a[href="mailto:jenny@makunas.com"]');
+      const tel = canvas.querySelector('a[href="tel:4156091504"]');
+      const listBottom = list ? list.getBoundingClientRect().bottom : null;
+      const cvTop = cvHeading ? cvHeading.getBoundingClientRect().top : null;
+      const footer = document.querySelector('.site-footer');
+      const f0 = footer.querySelector('.f0');
+      const f1 = footer.querySelector('.f1');
+      const f2 = footer.querySelector('.f2');
+      const f1Links = [...f1.querySelectorAll('a')].map((a) => ({
+        href: a.getAttribute('href'),
+        text: a.textContent.trim(),
+        color: getComputedStyle(a).color,
+      }));
+      return {
+        bg,
+        runs,
+        bodyText: canvas.innerText.replace(/\s+/g, ' ').trim(),
+        hasWixMarkup: /wixui-rich-text|data-auto-recognition/i.test(document.documentElement.outerHTML),
+        cvHref: cvLink?.getAttribute('href') || null,
+        cvText: cvLink?.textContent.trim() || null,
+        hasLinkedin: !!linkedin,
+        hasMailto: !!mailto,
+        telText: tel?.textContent.trim() || null,
+        listToCvGap: listBottom !== null && cvTop !== null ? +(cvTop - listBottom).toFixed(1) : null,
+        footer: {
+          f0Display: f0 ? getComputedStyle(f0).display : null,
+          f0Color: f0 ? getComputedStyle(f0).color : null,
+          f0Bottom: f0 ? f0.getBoundingClientRect().bottom : null,
+          f1Text: f1.textContent.replace(/\s+/g, ' ').trim(),
+          f1Color: getComputedStyle(f1).color,
+          f1Top: f1.getBoundingClientRect().top,
+          f1Bottom: f1.getBoundingClientRect().bottom,
+          f1Links,
+          f2Text: f2.textContent.replace(/\s+/g, ' ').trim(),
+          f2Color: getComputedStyle(f2).color,
+          f2Top: f2.getBoundingClientRect().top,
+        },
+      };
+    });
+    if (about.hasWixMarkup) colorProblems.push(`w=${w}: raw Wix markup present`);
+    const headingRuns = about.runs.filter((r) => r.heading);
+    const bodyRuns = about.runs.filter((r) => !r.heading);
+    if (headingRuns.length !== 4 || bodyRuns.length < 12) {
+      colorProblems.push(`w=${w}: unexpected About text run counts (${headingRuns.length} headings, ${bodyRuns.length} body)`);
+    }
+    for (const r of headingRuns) {
+      if (r.color !== 'rgb(217, 75, 149)') colorProblems.push(`w=${w} heading "${r.text}" is ${r.color}`);
+    }
+    for (const r of bodyRuns) {
+      const cr = contrast(r.color, about.bg);
+      if (r.color !== 'rgb(219, 219, 219)' || cr < 8.9) {
+        colorProblems.push(`w=${w} ${r.tag} "${r.text}" is ${r.color} (${cr.toFixed(2)}:1)`);
+      }
+    }
+    for (const phrase of [
+      'Chaos, meet order.',
+      "Hi, I'm Jenny.",
+      '20+ years leading mission-driven marketing organizations',
+      'Download here',
+      'Check out LinkedIn',
+      'jenny@makunas.com',
+      '415-609-1504',
+    ]) {
+      if (!about.bodyText.includes(phrase)) aboutProblems.push(`w=${w}: missing "${phrase}"`);
+    }
+    if (about.cvHref !== `${BASE}files/jenny-makunas-cv.pdf` || about.cvText !== 'Download here') {
+      aboutProblems.push(`w=${w}: C.V. link ${about.cvHref} ("${about.cvText}")`);
+    }
+    if (!about.hasLinkedin || !about.hasMailto || about.telText !== '415-609-1504') {
+      aboutProblems.push(`w=${w}: About contact/LinkedIn links incomplete`);
+    }
+    if (about.listToCvGap === null || about.listToCvGap <= 0) {
+      aboutProblems.push(`w=${w}: list-to-C.V. gap ${about.listToCvGap}`);
+    }
+    const f = about.footer;
+    const f1Cr = contrast(f.f1Color, about.bg);
+    if (f.f1Color !== 'rgb(193, 198, 209)' || f1Cr < 7.2) {
+      footerProblems.push(`w=${w}: footer contact color ${f.f1Color} (${f1Cr.toFixed(2)}:1)`);
+    }
+    if (f.f1Text !== 'jenny@makunas.com | 415-609-1504') {
+      footerProblems.push(`w=${w}: footer contact text "${f.f1Text}"`);
+    }
+    const hasFooterMail = f.f1Links.some((l) => l.href === 'mailto:jenny@makunas.com' && l.text === 'jenny@makunas.com' && l.color === 'rgb(193, 198, 209)');
+    const hasFooterTel = f.f1Links.some((l) => l.href === 'tel:4156091504' && l.text === '415-609-1504' && l.color === 'rgb(193, 198, 209)');
+    if (!hasFooterMail || !hasFooterTel) {
+      footerProblems.push(`w=${w}: footer contact links ${JSON.stringify(f.f1Links)}`);
+    }
+    if (f.f2Color !== 'rgb(217, 75, 149)' || f.f2Text !== '© 2024 by Jenny Makunas') {
+      footerProblems.push(`w=${w}: footer copyright ${f.f2Color} "${f.f2Text}"`);
+    }
+    if (f.f2Top < f.f1Bottom + 4) {
+      footerProblems.push(`w=${w}: footer contact/copyright gap ${(f.f2Top - f.f1Bottom).toFixed(1)}px`);
+    }
+    if (w >= 750) {
+      if (f.f0Display === 'none' || f.f0Color !== 'rgb(193, 198, 209)' || f.f1Top < f.f0Bottom + 4) {
+        footerProblems.push(`w=${w}: footer social row display=${f.f0Display} color=${f.f0Color} gap=${(f.f1Top - f.f0Bottom).toFixed(1)}px`);
+      }
+    } else if (f.f0Display !== 'none') {
+      footerProblems.push(`w=${w}: footer social row visible on phone (${f.f0Display})`);
+    }
+    await ctx.close();
+  }
+
+  const cvRes = await fetch(`${origin}${BASE}files/jenny-makunas-cv.pdf`);
+  const cvBytes = cvRes.status === 200 ? (await cvRes.arrayBuffer()).byteLength : 0;
+  if (cvRes.status !== 200 || !/pdf/i.test(cvRes.headers.get('content-type') || '') || cvBytes === 0) {
+    aboutProblems.push(`C.V. PDF response status=${cvRes.status} type=${cvRes.headers.get('content-type')} bytes=${cvBytes}`);
+  }
+
+  const telProblems = [];
+  for (const w of [1440, 390]) {
+    const ctx = await browser.newContext({ viewport: { width: w, height: 900 }, deviceScaleFactor: 1 });
+    const page = await ctx.newPage();
+    let total = 0;
+    for (const p of pages) {
+      await page.goto(`${local}${p.path.replace(/^\//, '')}`, { waitUntil: 'domcontentloaded' });
+      const info = await page.evaluate(() => ({
+        forms: document.querySelectorAll('form').length,
+        footerMail: document.querySelectorAll('.site-footer a[href="mailto:jenny@makunas.com"]').length,
+        footerTels: [...document.querySelectorAll('.site-footer a[href^="tel:"]')].map((a) => ({
+          href: a.getAttribute('href'),
+          text: a.textContent.trim(),
+          color: getComputedStyle(a).color,
+        })),
+        bodyTels: [...document.querySelectorAll('.canvas a[href^="tel:"]')].map((a) => ({
+          href: a.getAttribute('href'),
+          text: a.textContent.trim(),
+        })),
+      }));
+      if (info.forms !== 0) telProblems.push(`w=${w} ${p.slug}: found ${info.forms} form(s)`);
+      if (info.footerMail !== 1) telProblems.push(`w=${w} ${p.slug}: ${info.footerMail} footer mailto links`);
+      if (info.footerTels.length !== 1 || info.footerTels[0].href !== 'tel:4156091504' || info.footerTels[0].text !== '415-609-1504' || info.footerTels[0].color !== 'rgb(193, 198, 209)') {
+        telProblems.push(`w=${w} ${p.slug}: footer tel ${JSON.stringify(info.footerTels)}`);
+      }
+      const wantBody = p.slug === 'about' || p.slug === 'contact' ? 1 : 0;
+      if (info.bodyTels.length !== wantBody || info.bodyTels.some((t) => t.href !== 'tel:4156091504' || t.text !== '415-609-1504')) {
+        telProblems.push(`w=${w} ${p.slug}: body tel ${JSON.stringify(info.bodyTels)} (wanted ${wantBody})`);
+      }
+      total += info.footerTels.length + info.bodyTels.length;
+    }
+    if (total !== 17) telProblems.push(`w=${w}: counted ${total} tel: links across ${pages.length} pages, wanted 17`);
+    await ctx.close();
+  }
+
+  check('About body text and links keep #dbdbdb contrast (8.94:1) while headings stay pink', colorProblems.length === 0, colorProblems.slice(0, 3).join('; '));
+  check('About keeps its original words, C.V. PDF link, and list-to-C.V. clearance', aboutProblems.length === 0, aboutProblems.slice(0, 3).join('; '));
+  check('footer contact line keeps #c1c6d1 contrast (7.23:1), original words, and spacing', footerProblems.length === 0, footerProblems.slice(0, 3).join('; '));
+  check('existing phone numbers render as 17 tel: links across all 15 pages on desktop and mobile', telProblems.length === 0, telProblems.slice(0, 3).join('; '));
+}
+
 await browser.close();
 server.close();
 

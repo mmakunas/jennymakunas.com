@@ -4,15 +4,23 @@
 // same place on every page.
 import { url } from '../lib/url.js';
 const { footer } = Astro.props;
-const social = footer.blocks.find((b) => b.social);
 ---
 <footer class="site-footer">
-  {social && (
-    <p class={`blk text social ${social.cls}`}>
-      {social.social.map((l) => (
-        <a href={url(l.href)} target={/^https?:/.test(l.href) ? '_blank' : undefined} rel="noopener">{l.text}</a>
-      ))}
-    </p>
-  )}
-  {footer.blocks.filter((b) => b.html).map((b) => <p class={`blk text ${b.cls}`} set:html={b.html} />)}
+  {footer.blocks.map((b) => (
+    b.social ? (
+      <p class={`blk text social ${b.cls}`} style={b.shared}>
+        {b.social.map((l) => (
+          <a href={url(l.href)} target={/^https?:/.test(l.href) ? '_blank' : undefined} rel="noopener">{l.text}</a>
+        ))}
+      </p>
+    ) : b.parts ? (
+      <p class={`blk text ${b.cls}`} style={b.shared}>{b.parts.map((part) => (
+        part.href
+          ? <a href={url(part.href)} title={part.title} target={/^https?:/.test(part.href) ? '_blank' : undefined} rel={/^https?:/.test(part.href) ? 'noopener' : undefined}>{part.text}</a>
+          : part.text
+      ))}</p>
+    ) : b.html ? (
+      <p class={`blk text ${b.cls}`} style={b.shared} set:html={b.html} />
+    ) : null
+  ))}
 </footer>
