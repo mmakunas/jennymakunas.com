@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import sharp from 'sharp';
 import { sitemapXml } from '../../src/lib/sitemap.js';
 
 const root = process.cwd();
@@ -14,7 +15,7 @@ const dist = path.join(root, 'dist');
 const BASE = (process.env.BASE || '/').replace(/\/?$/, '/');
 const pages = JSON.parse(await readFile(path.join(root, 'src/layout/pages.json'), 'utf8'));
 
-const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.pdf': 'application/pdf', '.xml': 'application/xml' };
+const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.pdf': 'application/pdf', '.xml': 'application/xml' };
 const server = createServer(async (req, res) => {
   const url = decodeURIComponent((req.url || '/').split('?')[0]);
   const rel = url.startsWith(BASE) ? url.slice(BASE.length) : url.replace(/^\//, '');
@@ -201,10 +202,11 @@ const browser = await chromium.launch();
 }
 
 // 7. Every picture uses the rendition its box is owed, at both pixel densities:
-// the phone layout's crop below the breakpoint, the 1440 crop from 750 up, and
-// the widest original where the page has no crop of that shape. The expected
-// file comes from the manifest, not from the markup's own media queries, so a
-// swapped source or a moved breakpoint fails here rather than on the live site.
+// the phone layout's crop below the breakpoint, the 1440 crop from 750 to 1449.9,
+// and the widest original from 1450 up (or where the page has no narrower crop).
+// The expected crop comes from the manifest, not from the markup's own media
+// queries, so a swapped source, a distorted derivative, a broken fallback, or a
+// moved breakpoint fails here rather than on the live site.
 {
   const manifest = JSON.parse(await readFile(path.join(root, 'images/manifest.json'), 'utf8'));
   const rows = new Map();
@@ -213,11 +215,46 @@ const browser = await chromium.launch();
       if (file) rows.set(file.split('/').pop(), row);
     }
   }
-  const name = (p) => (p || '').split('/').pop();
-  const expectedFor = (row, width) => name(((width < 750 ? row.mobile : row.wide)?.file) || row.file);
-  const runs = [[320, 1], [390, 1], [749, 1], [750, 1], [768, 1], [820, 1], [982, 1], [983, 1], [999, 1], [1000, 1], [1440, 1], [390, 2], [768, 2], [983, 2], [999, 2], [1440, 2]];
+  const fileDimCache = new Map();
+  const fileDims = async (pathname) => {
+    if (!pathname || !pathname.startsWith(BASE)) return null;
+    const disk = path.join(dist, pathname.slice(BASE.length));
+    if (!disk.startsWith(dist + path.sep) || !existsSync(disk)) return null;
+    if (!fileDimCache.has(disk)) {
+      const m = await sharp(disk).metadata();
+      fileDimCache.set(disk, { width: m.width || 0, height: m.height || 0 });
+    }
+    return fileDimCache.get(disk);
+  };
+  const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const expectedCropFor = (row, width) => {
+    if (width < 750) return row.mobile || row;
+    if (width < 1450) return row.wide || row;
+    return row;
+  };
+  const matchesCropFamily = (pathname, expectedFile) => {
+    if (!pathname || !pathname.startsWith(BASE)) return false;
+    const rel = pathname.slice(BASE.length);
+    if (rel === expectedFile) return true;
+    const ext = path.extname(expectedFile).toLowerCase();
+    if (ext !== '.png' && ext !== '.jpg' && ext !== '.jpeg') return false;
+    const stem = path.basename(expectedFile, ext);
+    const derivExt = ext === '.png' ? 'webp' : 'jpg';
+    return new RegExp(`^images/sized/${escapeRe(stem)}-\\d+w\\.${derivExt}$`).test(rel);
+  };
+  const srcsetUrls = (srcset) =>
+    String(srcset || '')
+      .split(',')
+      .map((entry) => entry.trim().split(/\s+/)[0])
+      .filter(Boolean);
+
+  const runs = [
+    [320, 1], [390, 1], [749, 1], [750, 1], [768, 1], [820, 1], [982, 1], [983, 1], [999, 1], [1000, 1], [1440, 1], [1500, 1],
+    [390, 2], [768, 2], [983, 2], [999, 2], [1440, 2], [1500, 2],
+  ];
   const slugs = ['home', 'today-s-the-day-brand-campaign', 'now-you-brand-campaign', '23andme-dna-day-2023'];
   let checked = 0;
+  let noPhoneCropChecked = 0;
   const wrong = [];
   for (const [w, dpr] of runs) {
     const ctx = await browser.newContext({ viewport: { width: w, height: 900 }, deviceScaleFactor: dpr });
@@ -233,36 +270,95 @@ const browser = await chromium.launch();
       });
       await page.waitForTimeout(150);
       const pics = await page.evaluate(() => [...document.querySelectorAll('.canvas picture')].map((pic) => {
-        const phone = pic.querySelector('source[media*="max-width: 749.9px"], source[media*="max-width:749.9px"]');
-        const crop = pic.querySelector('source[media*="1449.9"]');
         const img = pic.querySelector('img');
+        const sources = [...pic.querySelectorAll('source')].map((s) => ({
+          media: s.getAttribute('media') || '',
+          type: s.getAttribute('type') || '',
+          srcset: s.getAttribute('srcset') || '',
+        }));
+        let usedPath = null;
+        try {
+          usedPath = img?.currentSrc ? new URL(img.currentSrc).pathname : null;
+        } catch {}
         return {
-          used: img ? img.currentSrc.split('/').pop() : null,
-          src: img ? img.getAttribute('src').split('/').pop() : null,
-          phone: phone ? { file: phone.getAttribute('srcset').split('/').pop(), media: phone.getAttribute('media') } : null,
-          crop: crop ? { file: crop.getAttribute('srcset').split('/').pop(), media: crop.getAttribute('media') } : null,
+          usedPath,
+          srcAttr: img ? img.getAttribute('src') : null,
+          srcName: img ? img.getAttribute('src').split('/').pop() : null,
+          complete: !!img?.complete,
+          naturalWidth: img?.naturalWidth || 0,
+          naturalHeight: img?.naturalHeight || 0,
+          sources,
         };
       }));
       for (const pic of pics) {
-        const row = pic.src && rows.get(pic.src);
+        const row = pic.srcName && rows.get(pic.srcName);
         if (!row) {
-          wrong.push(`${w}@${dpr} ${slug}: ${pic.src} is not a manifest picture`);
+          wrong.push(`${w}@${dpr} ${slug}: ${pic.srcName} is not a manifest picture`);
           continue;
         }
         checked += 1;
-        const wanted = expectedFor(row, w);
-        if (pic.used !== wanted) wrong.push(`${w}@${dpr} ${slug}: ${pic.src} rendered ${pic.used}, wanted ${wanted}`);
-        // A crop belongs to its own band only: the phone's never above 750, the
-        // 1440 crop never below it.
-        if (pic.phone && !/max-width:\s*749.9px/.test(pic.phone.media)) wrong.push(`${w}@${dpr} ${slug}: the phone crop applies outside the phone band (${pic.phone.media})`);
-        if (pic.crop && !/min-width:\s*750px/.test(pic.crop.media)) wrong.push(`${w}@${dpr} ${slug}: the 1440 crop applies below 750px (${pic.crop.media})`);
+        if (!row.mobile) noPhoneCropChecked += 1;
+        const expected = expectedCropFor(row, w);
+        const wantedFallback = `${BASE}${row.file}`;
+        if (pic.srcAttr !== wantedFallback) {
+          wrong.push(`${w}@${dpr} ${slug}: fallback src ${pic.srcAttr}, wanted ${wantedFallback}`);
+        }
+        if (!pic.complete || pic.naturalWidth <= 0 || pic.naturalHeight <= 0) {
+          wrong.push(`${w}@${dpr} ${slug}: ${pic.srcName} failed to decode (${pic.usedPath})`);
+        } else if (!matchesCropFamily(pic.usedPath, expected.file)) {
+          wrong.push(`${w}@${dpr} ${slug}: ${pic.srcName} rendered ${pic.usedPath}, wanted crop family ${expected.file}`);
+        } else {
+          const dims = await fileDims(pic.usedPath);
+          if (!dims || dims.width <= 0 || dims.height <= 0) {
+            wrong.push(`${w}@${dpr} ${slug}: missing image file ${pic.usedPath}`);
+          } else {
+            const gotAspect = dims.width / dims.height;
+            const wantAspect = expected.width / expected.height;
+            if (Math.abs(gotAspect - wantAspect) > 0.025) {
+              wrong.push(`${w}@${dpr} ${slug}: ${pic.srcName} aspect ${gotAspect.toFixed(3)} != ${wantAspect.toFixed(3)} for ${expected.file}`);
+            }
+          }
+        }
+        // Every <source> belongs strictly to its own band's crop family, and
+        // original phone/1440 fallbacks remain intact for non-WebP browsers.
+        const phoneSources = pic.sources.filter((s) => /max-width:\s*749\.9px/.test(s.media));
+        const midSources = pic.sources.filter((s) => /min-width:\s*750px/.test(s.media) && /max-width:\s*1449\.9px/.test(s.media));
+        if (phoneSources.length + midSources.length !== pic.sources.length) {
+          wrong.push(`${w}@${dpr} ${slug}: ${pic.srcName} has source outside phone/1440 bands`);
+        }
+        const phoneCrop = (row.mobile || row).file;
+        const midCrop = (row.wide || row).file;
+        for (const s of phoneSources) {
+          const urls = srcsetUrls(s.srcset);
+          if (!urls.length || urls.some((u) => !matchesCropFamily(u, phoneCrop))) {
+            wrong.push(`${w}@${dpr} ${slug}: phone source for ${pic.srcName} drifted from ${phoneCrop} (${s.srcset})`);
+          }
+        }
+        for (const s of midSources) {
+          const urls = srcsetUrls(s.srcset);
+          if (!urls.length || urls.some((u) => !matchesCropFamily(u, midCrop))) {
+            wrong.push(`${w}@${dpr} ${slug}: mid source for ${pic.srcName} drifted from ${midCrop} (${s.srcset})`);
+          }
+        }
+        if (row.mobile) {
+          const fallbackUrls = phoneSources.filter((s) => !s.type).flatMap((s) => srcsetUrls(s.srcset));
+          if (!fallbackUrls.includes(`${BASE}${row.mobile.file}`)) {
+            wrong.push(`${w}@${dpr} ${slug}: missing original phone fallback ${BASE}${row.mobile.file}`);
+          }
+        }
+        if (row.wide) {
+          const fallbackUrls = midSources.filter((s) => !s.type).flatMap((s) => srcsetUrls(s.srcset));
+          if (!fallbackUrls.includes(`${BASE}${row.wide.file}`)) {
+            wrong.push(`${w}@${dpr} ${slug}: missing original 1440 fallback ${BASE}${row.wide.file}`);
+          }
+        }
       }
     }
     await ctx.close();
   }
   // The matrix above samples four routes; every page's own pictures are held to
-  // the same rule on each side of the phone breakpoint.
-  for (const w of [390, 750]) {
+  // the same rule across phone, tablet/1440, and wide desktop boundaries.
+  for (const w of [390, 750, 1500]) {
     const ctx = await browser.newContext({ viewport: { width: w, height: 900 }, deviceScaleFactor: 1 });
     const page = await ctx.newPage();
     for (const p of pages) {
@@ -276,19 +372,31 @@ const browser = await chromium.launch();
       await page.waitForTimeout(80);
       const pics = await page.evaluate(() => [...document.querySelectorAll('.canvas picture')].map((pic) => {
         const img = pic.querySelector('img');
-        return { used: img ? img.currentSrc.split('/').pop() : null, src: img ? img.getAttribute('src').split('/').pop() : null };
+        let usedPath = null;
+        try {
+          usedPath = img?.currentSrc ? new URL(img.currentSrc).pathname : null;
+        } catch {}
+        return {
+          usedPath,
+          srcName: img ? img.getAttribute('src').split('/').pop() : null,
+          complete: !!img?.complete,
+          naturalWidth: img?.naturalWidth || 0,
+          naturalHeight: img?.naturalHeight || 0,
+        };
       }));
       for (const pic of pics) {
-        const row = pic.src && rows.get(pic.src);
+        const row = pic.srcName && rows.get(pic.srcName);
         if (!row) continue;
         checked += 1;
-        const wanted = expectedFor(row, w);
-        if (pic.used !== wanted) wrong.push(`all pages ${w} ${p.path}: ${pic.src} rendered ${pic.used}, wanted ${wanted}`);
+        const expected = expectedCropFor(row, w);
+        if (!pic.complete || pic.naturalWidth <= 0 || !matchesCropFamily(pic.usedPath, expected.file)) {
+          wrong.push(`all pages ${w} ${p.path}: ${pic.srcName} rendered ${pic.usedPath}, wanted crop family ${expected.file}`);
+        }
       }
     }
     await ctx.close();
   }
-  check('every picture uses the crop its width is owed, at 1× and 2×, on every page', checked > 0 && wrong.length === 0, `${checked} checked, ${wrong.slice(0, 3).join(' ')}`);
+  check('every picture uses the crop its width is owed, at 1× and 2×, on every page', checked > 0 && noPhoneCropChecked > 0 && wrong.length === 0, `${checked} checked (${noPhoneCropChecked} without phone crop), ${wrong.slice(0, 3).join(' ')}`);
 }
 
 // 8. Picture boxes sit where the layout says at 1440 — the geometry interpolates from
@@ -884,6 +992,119 @@ const browser = await chromium.launch();
   check('About keeps its original words, C.V. PDF link, and list-to-C.V. clearance', aboutProblems.length === 0, aboutProblems.slice(0, 3).join('; '));
   check('footer contact line keeps #c1c6d1 contrast (7.23:1), original words, and spacing', footerProblems.length === 0, footerProblems.slice(0, 3).join('; '));
   check('existing phone numbers render as 17 tel: links across all 15 pages on desktop and mobile', telProblems.length === 0, telProblems.slice(0, 3).join('; '));
+}
+
+
+// 15. Responsive image sizing: cold full-scroll home transfer stays under 5 MiB
+// on a 390px 1× phone with all 11 tiles decoded and zero duplicate requests,
+// steps up cleanly at 2×, and every emitted srcset candidate exists in dist/
+// under the active base while keeping the GIF and object-fit:none image intact.
+{
+  const MAX_HOME_PHONE_1X_BYTES = 5 * 1024 * 1024;
+  const sizingProblems = [];
+  const summary = [];
+  for (const [w, dpr] of [[390, 1], [390, 2], [1440, 1]]) {
+    const ctx = await browser.newContext({ viewport: { width: w, height: 900 }, deviceScaleFactor: dpr });
+    const page = await ctx.newPage();
+    const imgRequests = new Map();
+    page.on('request', (req) => {
+      if (req.resourceType() === 'image' && !req.url().includes('favicon')) {
+        imgRequests.set(req.url(), (imgRequests.get(req.url()) || 0) + 1);
+      }
+    });
+    await page.goto(local, { waitUntil: 'networkidle' });
+    await page.evaluate(async () => {
+      for (let y = 0; y < document.documentElement.scrollHeight; y += Math.max(200, window.innerHeight * 0.6)) {
+        window.scrollTo(0, y);
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      await new Promise((r) => setTimeout(r, 150));
+      window.scrollTo(0, 0);
+    });
+    await page.waitForLoadState('networkidle');
+    await page.waitForTimeout(150);
+    const data = await page.evaluate(() => {
+      const tiles = [...document.querySelectorAll('.canvas a.blk img')].map((img) => ({
+        alt: img.alt,
+        currentSrc: img.currentSrc,
+        complete: img.complete,
+        naturalWidth: img.naturalWidth,
+        naturalHeight: img.naturalHeight,
+      }));
+      const imgPerf = performance.getEntriesByType('resource').filter((e) => e.initiatorType === 'img');
+      const encodedBytes = imgPerf.reduce((sum, e) => sum + e.encodedBodySize, 0);
+      return { tiles, encodedBytes };
+    });
+    const dups = [...imgRequests.entries()].filter(([, count]) => count > 1);
+    const decoded = data.tiles.filter((t) => t.complete && t.naturalWidth > 0 && t.naturalHeight > 0);
+    summary.push(`${w}@${dpr}x=${(data.encodedBytes / 1048576).toFixed(2)}MiB`);
+    if (data.tiles.length !== 11 || decoded.length !== 11) {
+      sizingProblems.push(`${w}@${dpr}x: ${decoded.length}/${data.tiles.length} home tiles decoded`);
+    }
+    if (dups.length > 0) {
+      sizingProblems.push(`${w}@${dpr}x: ${dups.length} duplicate image request(s)`);
+    }
+    const tileWidths = await Promise.all(
+      data.tiles.map(async (t) => {
+        let pathname = '';
+        try { pathname = new URL(t.currentSrc).pathname; } catch {}
+        const disk = pathname.startsWith(BASE) ? path.join(dist, pathname.slice(BASE.length)) : '';
+        const meta = disk && disk.startsWith(dist + path.sep) && existsSync(disk) ? await sharp(disk).metadata() : null;
+        return { file: pathname.split('/').pop(), width: meta?.width || 0 };
+      })
+    );
+    if (w === 390 && dpr === 1) {
+      if (data.encodedBytes <= 0 || data.encodedBytes >= MAX_HOME_PHONE_1X_BYTES) {
+        sizingProblems.push(`390@1x home encoded image bytes ${(data.encodedBytes / 1048576).toFixed(2)}MiB (wanted < 5.00MiB)`);
+      }
+      const oversized = tileWidths.filter((t) => t.width <= 0 || t.width > 480);
+      if (oversized.length > 0) {
+        sizingProblems.push(`390@1x selected oversized tile(s): ${oversized.map((t) => `${t.file}(${t.width}px)`).slice(0, 2).join(', ')}`);
+      }
+    }
+    if (w === 390 && dpr === 2) {
+      const wrongDensity = tileWidths.filter((t) => t.width <= 480 || t.width > 960);
+      if (wrongDensity.length > 0) {
+        sizingProblems.push(`390@2x selected wrong density tile(s): ${wrongDensity.map((t) => `${t.file}(${t.width}px)`).slice(0, 2).join(', ')}`);
+      }
+    }
+    await ctx.close();
+  }
+  check('home page serves phone-sized images under 5 MiB at 390px 1×, steps up at 2×, and decodes all 11 tiles', sizingProblems.length === 0, `${summary.join(', ')}${sizingProblems.length ? ` — ${sizingProblems.slice(0, 2).join('; ')}` : ''}`);
+
+  const candidateProblems = [];
+  let candidateCount = 0;
+  for (const p of pages) {
+    const htmlFile = p.path === '/' ? path.join(dist, 'index.html') : path.join(dist, p.path.replace(/^\//, ''), 'index.html');
+    const html = await readFile(htmlFile, 'utf8');
+    for (const m of html.matchAll(/\bsrcset="([^"]*)"/gi)) {
+      for (const entry of m[1].split(',')) {
+        const u = entry.trim().split(/\s+/)[0];
+        if (!u) continue;
+        candidateCount += 1;
+        if (!u.startsWith(BASE)) {
+          candidateProblems.push(`${p.slug}: ${u} skips base ${BASE}`);
+          continue;
+        }
+        const diskPath = path.join(dist, u.slice(BASE.length));
+        if (!diskPath.startsWith(dist + path.sep) || !existsSync(diskPath)) {
+          candidateProblems.push(`${p.slug}: missing file ${u}`);
+        }
+      }
+    }
+    if (p.slug === 'anna-wintour-how-to-be-a-boss-1') {
+      if (html.includes('anna-wintour-how-to-be-a-boss-1-9-')) {
+        candidateProblems.push('anna-wintour animated GIF must not emit sized derivatives');
+      }
+    }
+    if (p.slug === 'animaniacs-x-masterclass') {
+      if (html.includes('clio-awards-600x309-') && html.includes('images/sized/clio-awards-600x309')) {
+        candidateProblems.push('clio-awards object-fit:none image must not emit sized derivatives');
+      }
+    }
+  }
+  check('every emitted srcset derivative exists under the active base and keeps GIF and object-fit:none intact', candidateCount > 0 && candidateProblems.length === 0, `${candidateCount} candidates checked${candidateProblems.length ? ` — ${candidateProblems.slice(0, 3).join('; ')}` : ''}`);
 }
 
 await browser.close();
