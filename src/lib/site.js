@@ -14,6 +14,7 @@ import { inline } from './content.js';
 import path from 'node:path';
 import { allPages, siteContent } from './content.js';
 import { textHeight, fitSize } from './metrics.js';
+import { resolveImageMeta, resolveVideoMeta } from './media-meta.js';
 
 const root = process.cwd();
 const read = (rel) => JSON.parse(readFileSync(path.join(root, rel), 'utf8'));
@@ -450,11 +451,46 @@ function zip(contentBlocks, layoutBlocks, { byText = false } = {}) {
     }
     media.splice(media.indexOf(content), 1);
     if (content.type === 'image') {
-      placed.push({ ...lb, content, src: content.src, crop1440: crop1440Image(content.src),
-                    phone: phoneImage(content.src),
-                    alt: content.alt || lb.alt, href: content.href || lb.href });
+      const key = fileToMedia.get(content.src) || mediaId(lb.src);
+      const href = content.href || lb.href;
+      const fallbackAlt = content.alt || lb.alt || '';
+      const meta = href
+        ? { key, kind: 'informative', decorative: false, alt: fallbackAlt, motionLabel: null, status: 'linked' }
+        : resolveImageMeta(key, fallbackAlt);
+      placed.push({
+        ...lb,
+        content,
+        mediaKey: key,
+        src: content.src,
+        crop1440: crop1440Image(content.src),
+        phone: phoneImage(content.src),
+        alt: meta.alt,
+        decorative: meta.decorative,
+        motionLabel: meta.motionLabel,
+        metaStatus: meta.status,
+        href,
+      });
+    } else if (content.type === 'video') {
+      const videoMeta = resolveVideoMeta(content.src, content.title || '');
+      // The box now carries a film: drop the captured still URL so nothing can
+      // fall back to a hot-linked Wix image, and attach reviewed caption/label metadata.
+      placed.push({
+        ...lb,
+        content: {
+          ...content,
+          mediaKey: videoMeta.key,
+          videoLabel: videoMeta.label,
+          captions: videoMeta.captions,
+          captionsStatus: videoMeta.captionsStatus,
+        },
+        src: null,
+        still: null,
+        label: content.label,
+        mediaType: content.type,
+        embedUrl: content.embedUrl || null,
+      });
     } else {
-      // The box now carries a film or a facade: drop the captured still URL so
+      // The box now carries a facade or embed: drop the captured still URL so
       // nothing can fall back to a hot-linked Wix image.
       placed.push({ ...lb, content, src: null, still: null, label: content.label, mediaType: content.type, embedUrl: content.embedUrl || null });
     }
@@ -848,6 +884,10 @@ export function composePage(slug) {
       b.kind === 'text' && !b.list && b.html && (hasCapturedTel(m?.capturedHtml) || hasCapturedTel(b.capturedHtml))
         ? linkPhonesInHtml(b.html)
         : b.html;
+    const semanticTag =
+      b.kind === 'text' && !b.list
+        ? (b.empty || b.continuation ? 'p' : (b.content?.tag || b.tag || 'p'))
+        : b.tag;
     const box =
       b.kind === 'image'
         ? {
@@ -861,6 +901,7 @@ export function composePage(slug) {
         : undefined;
     return {
       ...b,
+      tag: semanticTag,
       html,
       cls,
       ...(box ? { box } : {}),
@@ -870,6 +911,35 @@ export function composePage(slug) {
       mobileCss: withTop(m ? layoutCss(m, 'mobile') : '', `top:${mq(m ? mobileTopOf(i, m) : mobFlow.tops[i].top)}`),
     };
   });
+
+  // Normalize heading outline so every page has one <h1> and never skips a
+  // heading level, without altering any block's typography or layout geometry.
+  const headingBlocks = blocks.filter(
+    (b) => b.kind === 'text' && !b.list && !b.empty && !b.continuation && /^h[1-6]$/.test(b.tag || ''),
+  );
+  let srOnlyHeading = null;
+  const hasH1 = headingBlocks.some((b) => b.tag === 'h1');
+  if (!hasH1 && headingBlocks.length === 1) {
+    headingBlocks[0].tag = 'h1';
+  } else if (!hasH1) {
+    srOnlyHeading = page.title || null;
+  }
+  let seenH1 = Boolean(srOnlyHeading);
+  let prevLevel = srOnlyHeading ? 1 : 0;
+  for (const hb of headingBlocks) {
+    let level = Number(hb.tag.slice(1));
+    if (level === 1) {
+      if (seenH1) level = 2;
+      else seenH1 = true;
+    } else if (prevLevel === 0) {
+      level = 1;
+      seenH1 = true;
+    } else if (level > prevLevel + 1) {
+      level = prevLevel + 1;
+    }
+    hb.tag = `h${level}`;
+    prevLevel = level;
+  }
 
   // The captured hairlines ride with the blocks above them: if a text box grew,
   // the rules under it move down with everything else.
@@ -918,6 +988,7 @@ export function composePage(slug) {
     footer,
     tiles,
     blocks,
+    srOnlyHeading,
     height: desk.height,
     heightCss: scale(hg.c, hg.m),
     tabletHeightCss: tq(growRef),
