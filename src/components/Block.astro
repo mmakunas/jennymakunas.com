@@ -58,25 +58,61 @@ const videoLabel = film?.videoLabel || film?.title || 'Video';
         (() => {
           const box = document.currentScript?.previousElementSibling;
           if (!box) return;
+          const anim = box.querySelector('picture img');
           const still = box.querySelector('.motion-still');
           const btn = box.querySelector('.motion-toggle');
-          if (!still || !btn) return;
+          if (!anim || !still || !btn) return;
           const textEl = btn.querySelector('.motion-text');
           const mq = window.matchMedia?.('(prefers-reduced-motion: reduce)');
           let userChoice = null;
+          let loadToken = 0;
 
-          const apply = (paused) => {
+          const setUi = (paused) => {
+            delete box.dataset.motionLoading;
             if (paused) still.loading = 'eager';
             box.dataset.motionPaused = paused ? 'true' : 'false';
             btn.setAttribute('aria-label', paused ? btn.dataset.labelPlay : btn.dataset.labelPause);
             if (textEl) textEl.textContent = paused ? 'Play' : 'Pause';
           };
 
-          apply(Boolean(mq?.matches));
+          const playGif = () => {
+            const tok = ++loadToken;
+            if (anim.complete && anim.naturalWidth > 0) {
+              setUi(false);
+              return;
+            }
+            anim.loading = 'eager';
+            box.dataset.motionLoading = 'true';
+            const onLoad = () => {
+              if (tok !== loadToken) return;
+              const done = () => { if (tok === loadToken) setUi(false); };
+              if (typeof anim.decode === 'function') anim.decode().then(done, done);
+              else done();
+            };
+            const onError = () => {
+              if (tok !== loadToken) return;
+              userChoice = 'paused';
+              setUi(true);
+            };
+            anim.addEventListener('load', onLoad, { once: true });
+            anim.addEventListener('error', onError, { once: true });
+            if (anim.complete && anim.naturalWidth === 0) {
+              const rawSrc = anim.getAttribute('src');
+              if (rawSrc) anim.src = rawSrc;
+            }
+          };
+
+          const apply = (paused) => {
+            loadToken += 1;
+            if (paused) setUi(true);
+            else playGif();
+          };
+
+          setUi(Boolean(mq?.matches));
           btn.hidden = false;
 
           btn.addEventListener('click', () => {
-            const nextPaused = box.dataset.motionPaused !== 'true';
+            const nextPaused = box.dataset.motionPaused !== 'true' || box.dataset.motionLoading === 'true';
             userChoice = nextPaused ? 'paused' : 'playing';
             apply(nextPaused);
           });

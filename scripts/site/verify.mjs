@@ -1512,6 +1512,7 @@ const browser = await chromium.launch();
     await p.waitForFunction(() => document.querySelector('[data-motion-kind="video"]')?.dataset.motionPaused === 'false', { timeout: 5000 });
     await p.locator('[data-motion-kind="gif"] .motion-toggle').scrollIntoViewIfNeeded();
     await p.locator('[data-motion-kind="gif"] .motion-toggle').click();
+    await p.waitForFunction(() => document.querySelector('[data-motion-kind="gif"]')?.dataset.motionPaused === 'false', { timeout: 5000 });
     const optIn = await p.evaluate(() => {
       const vb = document.querySelector('[data-motion-kind="video"]');
       const gb = document.querySelector('[data-motion-kind="gif"]');

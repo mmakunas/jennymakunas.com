@@ -489,6 +489,10 @@ img {
     display: none;
   }
 }
+.canvas .motion-box[data-motion-loading='true'] picture,
+.canvas .motion-box[data-motion-loading='true'] .motion-still {
+  display: block;
+}
 .canvas .motion-toggle {
   position: absolute;
   right: 12px;
