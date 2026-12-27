@@ -52,13 +52,13 @@ jobs:
       - name: Clone gstack at the policy floor
         run: |
           set -euo pipefail
-          # The commit of the v1.98.0.0 release, the floor in .gstack/ship-policy.json.
+          # The commit of the v1.115.0.0 release, the floor in .gstack/ship-policy.json.
           # A sha, not the tag: a tag can be moved to other code under a fixed name.
           mkdir -p "$RUNNER_TEMP/gstack"
           cd "$RUNNER_TEMP/gstack"
           git init --quiet
           git remote add origin https://github.com/garrytan/gstack.git
-          git fetch --quiet --depth 1 origin 8b05da01568ef4417a912dc251ad26bbbdee043f
+          git fetch --quiet --depth 1 origin 5e799b65190b66681baa41d6810e049fb21b4ea0
           git checkout --quiet FETCH_HEAD
           # Fail when the floor moved and this pin did not: the checker above and
           # the word list every lane enforces must be the same release.
